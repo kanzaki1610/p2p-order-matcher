@@ -183,6 +183,19 @@ def test_ad_page_is_bounded_and_newest_hidden_ad_is_first(client,exchange_io,mon
     assert client.get('/dashboard/api/control/advertisements/MEXC/SELL?page=0').status_code==422
 
 
+def test_old_visibility_check_cannot_clear_a_newer_operation(client,exchange_io,monkeypatch):
+    with client.factory() as db:
+        db.add(vis.AdVisibilityGuard(key='OKX:123',revision='old',state='UNKNOWN',wanted=False,before='{"price":"26000"}'));db.commit()
+    async def read(*args):
+        with client.factory() as db:
+            guard=db.get(vis.AdVisibilityGuard,'OKX:123');guard.revision='new';guard.wanted=True;db.commit()
+        return ox(False)
+    monkeypatch.setattr(vis,'read_owned',read)
+    assert client.post('/dashboard/api/control/visibility-check/OKX/BUY/123').status_code==400
+    with client.factory() as db:assert db.get(vis.AdVisibilityGuard,'OKX:123').state=='UNKNOWN'
+    exchange_io.assert_not_awaited()
+
+
 @pytest.mark.parametrize('exchange',['OKX','MEXC'])
 @pytest.mark.parametrize('exhausted',[False,True])
 def test_real_worker_stops_before_planning_or_writing(client,exchange_io,monkeypatch,exchange,exhausted):

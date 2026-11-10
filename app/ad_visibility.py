@@ -183,6 +183,7 @@ async def set_visibility(db,token,visible):
         already=(row['isHidden'] is (not visible) and row['status']=='new') if exchange=='OKX' else row['advStatus']==('OPEN' if visible else 'CLOSE')
         guard.state='IDLE' if already else 'UNKNOWN'
         db.add(OKXAuditLog(action='AD_VISIBILITY_INTENT',actor='web:primary',detail=exchange+' '+code+' visible='+str(visible)))
+        operation_revision=guard.revision
         db.commit()  # Durable before POST; workers/manual writers see the guard and Auto is off.
         if already:return 'Quảng cáo đã ở trạng thái yêu cầu. Auto bám giá của quảng cáo vẫn tắt.'
         try:
@@ -194,6 +195,9 @@ async def set_visibility(db,token,visible):
                 from .mexc_ads import write_visibility
                 await write_visibility(api,code,visible)
             final=await read_owned(api,exchange,code,side)
+            guard=lock_guard(db,exchange,code)
+            if guard.revision!=operation_revision:
+                return 'Hồ sơ hiện/ẩn đã có thao tác mới. Đọc lại danh sách; không ghi đè kết quả mới.'
             return finish_check(db,guard,exchange,final)
         except Exception:
             db.rollback()
@@ -215,8 +219,11 @@ def finish_check(db,guard,exchange,row):
 
 async def check_visibility(db,exchange,code,side):
     # Read-only at the exchange, including after a timeout; never resubmit.
+    initial=db.get(AdVisibilityGuard,exchange+':'+code,populate_existing=True)
+    revision=initial.revision if initial else '0'
     async with api_for(exchange) as api:row=await read_owned(api,exchange,code,side)
     guard=lock_guard(db,exchange,code)
+    if guard.revision!=revision:raise ValueError('Yêu cầu hiện/ẩn vừa thay đổi. Kiểm tra lại; không dùng kết quả đọc cũ.')
     if guard.state=='IDLE':return 'Trạng thái sàn: '+lamp(exchange,row)['reason']+'. Không gửi yêu cầu sửa.'
     return finish_check(db,guard,exchange,row)
 
