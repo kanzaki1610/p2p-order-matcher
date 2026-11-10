@@ -196,6 +196,23 @@ def test_old_visibility_check_cannot_clear_a_newer_operation(client,exchange_io,
     exchange_io.assert_not_awaited()
 
 
+def test_delayed_post_readback_cannot_clear_a_newer_visibility_operation(client,exchange_io,monkeypatch):
+    calls=0
+    async def read(*args):
+        nonlocal calls
+        calls+=1
+        if calls==3:
+            with client.factory() as db:
+                guard=db.get(vis.AdVisibilityGuard,'OKX:123');guard.revision='new';guard.state='UNKNOWN';db.commit()
+            return ox(True)
+        return ox(False)
+    monkeypatch.setattr(vis,'read_owned',read)
+    result=send(client,token(client,'OKX',ox(False)),False)
+    assert result.status_code==200 and 'thao tác mới' in result.json()['message']
+    with client.factory() as db:assert db.get(vis.AdVisibilityGuard,'OKX:123').state=='UNKNOWN'
+    assert exchange_io.await_count==1
+
+
 @pytest.mark.parametrize('exchange',['OKX','MEXC'])
 @pytest.mark.parametrize('exhausted',[False,True])
 def test_real_worker_stops_before_planning_or_writing(client,exchange_io,monkeypatch,exchange,exhausted):
