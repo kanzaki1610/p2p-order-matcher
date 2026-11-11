@@ -330,3 +330,18 @@ def test_unavailable_live_read_is_explained_and_never_changes_slot(client,monkey
     with factory() as db:
         slot=db.scalar(select(OKXSlot).where(OKXSlot.side=='BUY',OKXSlot.slot_number==1))
         assert slot.adv_id==original and slot.auto_enabled==auto
+
+
+def test_completed_old_ad_diagnostic_is_not_attached_to_new_selected_id(client):
+    from app.okx_ad_worker import OKXAdPriceAttempt
+    with client.factory() as db:
+        slot=db.scalar(select(OKXSlot).where(OKXSlot.side=='BUY',OKXSlot.slot_number==1))
+        db.add(OKXAdPriceAttempt(slot_id=slot.id,state='IDLE',old_ad_id='111',result_ad_id='222',
+            reason='OKX HTTP 400; mã API: 55651.'))
+        db.commit()
+    result=client.get('/dashboard/api/control/state').json()
+    row=next(x for x in result['exchanges']['OKX']['slots'] if x['side']=='BUY' and x['slot']==1)
+    assert row['ad_id']=='123' and row['reason'] is None and row['state']=='IDLE'
+    with client.factory() as db:
+        stored=db.get(OKXAdPriceAttempt,slot.id)
+        assert stored.reason=='OKX HTTP 400; mã API: 55651.' and stored.result_ad_id=='222'

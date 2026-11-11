@@ -231,7 +231,9 @@ There are no exchange writes, automatic transfers or paid confirmations.
 
 P2P Control translates OKX ad-read error 55651 into instructions to select a
 current owned advertisement and save its ID. The snapshot also explains stored
-55651 diagnostics, while preserving their original database values. A failed live
+55651 diagnostics, while preserving their original database values. Diagnostics
+from completed attempts on a different old ad are not attached to a newly selected
+slot ID. A failed live
 read clears previously displayed price/quantity values so they are not mistaken
 for a new verified response. No slot ID, Auto switch, pending request or unknown
 write lock is changed by displaying this guidance.
