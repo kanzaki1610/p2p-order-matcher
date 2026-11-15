@@ -202,7 +202,8 @@ async def recover_slot(db, owner, side, slot_number):
     attempt.action = attempt.old_ad_id = attempt.result_ad_id = None
     attempt.price = attempt.hidden = attempt.reason = attempt.notified_key = None
     # Keep last_action_at so recovery cannot bypass the shared write cooldown.
-    if unavailable: attempt.paused_by_floor=False
+    if unavailable or (outcome == 'REJECTED_UNCHANGED' and before['reason'] == 'OKX HTTP 400; mã API: 55147.'):
+        attempt.paused_by_floor=False
     db.commit()
     rejected_code = '55147' if before['reason'] == 'OKX HTTP 400; mã API: 55147.' else '55723'
     conclusion = 'Đã xác minh kết quả yêu cầu cũ.' if outcome == 'CONFIRMED' else f'OKX đã trả lỗi 400/{rejected_code}; quảng cáo cũ vẫn giữ giá trước yêu cầu. Đã lưu hồ sơ lỗi và gỡ khóa.'
