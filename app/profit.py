@@ -1,6 +1,6 @@
 """Primary-account P2P reporting. Exchange I/O is authenticated GET-only.
 
-Reporting and FIFO use order creation time consistently on both venues. Only
+Reporting and FIFO use verified completion time consistently on both venues. Only
 positively completed USDT/VND orders enter this separate reporting ledger.
 It never reads bank beneficiaries or modifies matching/release/pricing state.
 """
@@ -35,6 +35,7 @@ class ProfitTrade(Base):
     quantity: Mapped[Decimal]=mapped_column(Numeric(28,8))
     fiat: Mapped[Decimal]=mapped_column(Numeric(28,8))
     created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),index=True)
+    completed_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),index=True)
 
 
 class ProfitOpening(Base):
@@ -89,7 +90,7 @@ def stamp(value):
         raise ValueError('Thiếu/sai thời gian tạo lệnh; chưa nhập vào sổ thống kê.') from None
 
 
-def normalize(exchange,row):
+def normalize(exchange,row,*,role='MAKER'):
     if not isinstance(row,dict):raise ValueError('Dòng lịch sử không hợp lệ.')
     if exchange=='OKX':
         if (str(row.get('cryptoCurrency')).upper()!='USDT' or str(row.get('fiatCurrency')).upper()!='VND'
@@ -97,6 +98,9 @@ def normalize(exchange,row):
         code=str(row.get('orderId') or '')
         side=str(row.get('side')).upper()
         q,f,created=row.get('cryptoAmount'),row.get('fiatAmount'),row.get('createdTimestamp')
+        times=[stamp(row[k]) for k in ('completionTimestamp','completedTimestamp') if row.get(k)]
+        if not times or len(set(times))!=1:raise ValueError('Thiếu/mâu thuẫn thời điểm hoàn tất OKX; chưa nhập lệnh.')
+        completed=row.get('completionTimestamp') or row.get('completedTimestamp')
         pattern=r'[0-9]{5,40}'
     elif exchange=='MEXC':
         if row.get('coinName')!='USDT' or row.get('fiatUnit')!='VND' or row.get('state')!='DONE':return None
@@ -105,14 +109,18 @@ def normalize(exchange,row):
         own=settings.mexc_p2p_incoming_side.upper()
         if api_side not in {'BUY','SELL'} or incoming not in {'BUY','SELL'} or own not in {'BUY','SELL'}:
             raise ValueError('Chưa xác minh chiều maker MEXC; chưa tính lãi.')
-        side=own if api_side==incoming else ('BUY' if own=='SELL' else 'SELL')
+        if role not in {'MAKER','ACCOUNT'}:raise ValueError('Chưa xác minh vai trò giao dịch MEXC.')
+        side=api_side if role=='ACCOUNT' else (own if api_side==incoming else ('BUY' if own=='SELL' else 'SELL'))
         code=str(row.get('advOrderNo') or '')
         q,f,created=row.get('tradableQuantity'),row.get('amount'),row.get('createTime')
+        completed=row.get('finishTime')
         pattern=r'd[0-9]{5,40}'
     else:raise ValueError('Sàn không được hỗ trợ.')
     if not re.fullmatch(pattern,code) or side not in {'BUY','SELL'}:raise ValueError('Lịch sử thiếu mã hoặc chiều lệnh.')
+    creation,completion=stamp(created),stamp(completed)
+    if completion<creation:raise ValueError('Thời điểm hoàn tất trước thời điểm tạo; chưa nhập lệnh vào sổ.')
     return {'key':exchange+':'+code,'exchange':exchange,'code':code,'side':side,
-            'quantity':decimal(q),'fiat':decimal(f),'created_at':stamp(created)}
+            'quantity':decimal(q),'fiat':decimal(f),'created_at':creation,'completed_at':completion}
 
 
 def okx_history_floor(now=None):
@@ -150,16 +158,13 @@ async def okx_page(client,page,start=None,end=None):
 
 async def collect(exchange,start,end,api):
     """Read a bounded, deduplicated snapshot; no successful partial coverage."""
-    result={};cursor={};seen=set()
+    result={};seen=set()
+    if exchange=='MEXC':return await collect_mexc(start,end,api)
+    if exchange!='OKX':raise ValueError('Sàn không được hỗ trợ.')
     if exchange=='OKX' and start<okx_history_floor():
         raise ValueError('API OKX chỉ cung cấp lịch sử 6 tháng gần nhất; chọn ngày đồng bộ gần hơn. Lịch sử đã lưu vẫn được giữ.')
     for page in range(1,101):
-        if exchange=='OKX':rows=await okx_page(api,page,start,end)
-        else:
-            rows=await api.request('/api/v3/fiat/merchant/order/paginationV2',params={
-                'startTime':int(start.timestamp()*1000),'endTime':int(end.timestamp()*1000)-1,
-                'orderDealState':'DONE','limit':100,**cursor})
-            if not isinstance(rows,list):raise ValueError('Lịch sử maker MEXC sai cấu trúc.')
+        rows=await okx_page(api,page,start,end)
         if not isinstance(rows,list) or any(not isinstance(r,dict) for r in rows):raise ValueError('Lịch sử sai cấu trúc.')
         if not rows:return list(result.values())
         for row in rows:
@@ -168,11 +173,62 @@ async def collect(exchange,start,end,api):
             seen.add(raw_id)
             trade=normalize(exchange,row)
             if trade and start<=trade['created_at']<end:result[trade['key']]=trade
-        if exchange=='MEXC':
-            last=rows[-1]
-            cursor={'lastCreateTime':int(last['createTime']),'lastId':str(last['advOrderNo'])}
         await asyncio.sleep(.2)
     raise ValueError('Lịch sử vượt 10.000 lệnh trong một lần; chưa xác nhận đồng bộ đủ.')
+
+
+async def mexc_pages(api,path,start,end,*,done_only):
+    rows=[];seen=set();cursor={}
+    for _ in range(100):
+        params={'startTime':int(start.timestamp()*1000),'endTime':int(end.timestamp()*1000)-1,'limit':100,**cursor}
+        if done_only:params['orderDealState']='DONE'
+        batch=await api.request(path,params=params)
+        if not isinstance(batch,list) or any(not isinstance(r,dict) for r in batch):raise ValueError('Lịch sử MEXC sai cấu trúc.')
+        if not batch:return rows
+        for row in batch:
+            code=str(row.get('advOrderNo') or '')
+            if not re.fullmatch(r'd[0-9]{5,40}',code) or code in seen:raise ValueError('Lịch sử MEXC thiếu/trùng mã; đồng bộ lại.')
+            stamp(row.get('createTime'));seen.add(code);rows.append(row)
+        cursor={'lastCreateTime':int(batch[-1]['createTime']),'lastId':str(batch[-1]['advOrderNo'])}
+        await asyncio.sleep(.2)
+    raise ValueError('Lịch sử MEXC vượt 10.000 lệnh mỗi nguồn; chưa xác nhận đọc đủ.')
+
+
+async def collect_mexc(start,end,api):
+    # Read all-account completed history first, then a complete maker membership
+    # snapshot (all states). Never infer maker/taker from a counterparty's badge.
+    market=await mexc_pages(api,'/api/v3/fiat/market/order/paginationV2',start,end,done_only=True)
+    makers=await mexc_pages(api,'/api/v3/fiat/merchant/order/paginationV2',start,end,done_only=False)
+    own={str(r['advOrderNo']):r for r in makers};result=[]
+    for row in market:
+        if row.get('coinName')!='USDT' or row.get('fiatUnit')!='VND' or row.get('state')!='DONE':continue
+        code=str(row['advOrderNo']);maker=own.get(code)
+        if maker is not None:
+            if maker.get('state')!='DONE':continue
+            if any(str(row.get(k))!=str(maker.get(k)) for k in ('coinName','fiatUnit')) or stamp(row.get('createTime'))!=stamp(maker.get('createTime')):
+                raise ValueError('Hai nguồn lịch sử MEXC chưa khớp; chưa xác minh chiều lệnh.')
+            if decimal(row.get('amount'))!=decimal(maker.get('amount')) or decimal(row.get('tradableQuantity'))!=decimal(maker.get('tradableQuantity')):
+                raise ValueError('Hai nguồn lịch sử MEXC chưa khớp số tiền/số USDT.')
+        # The all-account endpoint returns account-side labels, unlike the
+        # legacy maker endpoint. Verify the conversion for owned maker rows.
+        trade=normalize('MEXC',row,role='ACCOUNT')
+        if maker is not None:
+            verified=normalize('MEXC',{**maker,'finishTime':row.get('finishTime')})
+            if not verified or verified['side']!=trade['side']:
+                raise ValueError('Chiều lịch sử tài khoản và maker MEXC chưa khớp; chưa tính lãi.')
+        else:
+            # An order absent from the complete maker snapshot is a taker
+            # candidate; authenticate its detail before accepting its direction.
+            detail=await api.request('/api/v3/fiat/order/detail',params={'advOrderNo':code})
+            if (not isinstance(detail,dict) or str(detail.get('advOrderNo'))!=code
+                    or detail.get('side')!=row.get('side') or detail.get('state')!='DONE'
+                    or detail.get('coinName')!='USDT' or detail.get('fiatUnit')!='VND'
+                    or stamp(detail.get('createTime'))!=trade['created_at']
+                    or decimal(detail.get('amount'))!=trade['fiat']
+                    or decimal(detail.get('tradableQuantity'))!=trade['quantity']):
+                raise ValueError('Chưa xác minh chi tiết/chiều lệnh taker MEXC; chưa nhập vào sổ.')
+        if trade and start<=trade['created_at']<end:result.append(trade)
+    return result
 
 
 async def run_sync(job_id):
@@ -250,11 +306,11 @@ def calculate(trades,start,end,opening=None,exchange='ALL'):
         'sell_qty':ZERO,'cost':ZERO,'known_profit':ZERO,'missing_qty':ZERO,'buy_count':0,'sell_count':0}
     anchor=datetime.combine(date.fromisoformat(opening.day),time.min,VN).astimezone(timezone.utc) if opening else None
     seeded=False
-    ordered=sorted(trades,key=lambda t:(utc(t.created_at),0 if t.side=='SELL' else 1,t.key))
+    ordered=sorted(trades,key=lambda t:(utc(t.completed_at),0 if t.side=='SELL' else 1,t.key))
     with localcontext() as ctx:
         ctx.prec=50
         for t in ordered:
-            moment=utc(t.created_at)
+            moment=utc(t.completed_at)
             if moment>=end:break
             if anchor and not seeded and anchor<=moment:
                 lots.clear()
@@ -283,7 +339,7 @@ def calculate(trades,start,end,opening=None,exchange='ALL'):
             if t.side=='SELL':
                 totals['cost']+=cost;totals['known_profit']+=known_profit;totals['missing_qty']+=missing
                 b['known_profit']+=known_profit;b['missing_qty']+=missing
-            rows.append({'exchange':t.exchange,'code':t.code,'side':t.side,'created':moment.timestamp(),
+            rows.append({'exchange':t.exchange,'code':t.code,'side':t.side,'created':utc(t.created_at).timestamp(),'completed':moment.timestamp(),
                 'quantity':text(q),'fiat':text(f),'price':text(f/q),'cost':text(cost) if t.side=='SELL' else None,
                 'profit':text(known_profit) if t.side=='SELL' and missing==0 else None,'missing_qty':text(missing)})
         if anchor and not seeded and anchor<end:
@@ -301,10 +357,10 @@ def calculate(trades,start,end,opening=None,exchange='ALL'):
 def report(db,start_day,end_day,exchange='ALL',page=1):
     start,end=day_range(start_day,end_day)
     opening=db.get(ProfitOpening,1)
-    query=select(ProfitTrade).where(ProfitTrade.created_at<end)
+    query=select(ProfitTrade).where(ProfitTrade.completed_at<end)
     if opening:
         anchor=datetime.combine(date.fromisoformat(opening.day),time.min,VN).astimezone(timezone.utc)
-        query=query.where(ProfitTrade.created_at>=min(anchor,start))
+        query=query.where(ProfitTrade.completed_at>=min(anchor,start))
     trades=db.scalars(query.limit(100001)).all()
     if len(trades)>100000:raise ValueError('Sổ vượt giới hạn tính trực tiếp; cần chia lại mốc vốn.')
     result=calculate(trades,start,end,opening,exchange)
@@ -328,6 +384,6 @@ def report(db,start_day,end_day,exchange='ALL',page=1):
     if not all(coverage.values()):result['warnings'].append('Chưa xác nhận đã đồng bộ đủ lịch sử của kỳ đang xem. Bấm Đồng bộ lịch sử.')
     if Decimal(result['totals']['missing_qty'])>0:result['warnings'].append('Có lệnh bán thiếu giá vốn. Tổng lãi chưa xác định; nhập vốn đầu kỳ hoặc đồng bộ thêm lịch sử mua trước kỳ.')
     if not opening:result['warnings'].append('Chưa khai báo vốn đầu kỳ: giá vốn chỉ dựa trên lịch sử mua đã nhập được. Kiểm tra mốc bắt đầu lịch sử trước khi dùng kết quả.')
-    result['warnings'].append('Lãi gộp FIFO theo ngày tạo của lệnh đã hoàn tất, giờ Việt Nam; chưa trừ phí. Giá vốn dùng chung OKX + MEXC. USDT ngoài lịch sử cần khai báo vốn đầu kỳ.')
-    result['warnings'].append('MEXC hiện thống kê lịch sử thương nhân (maker) do API đang dùng cung cấp. Tồn sổ không phải số dư ví trên sàn.')
+    result['warnings'].append('Lãi gộp FIFO theo ngày hoàn tất, giờ Việt Nam; chưa trừ phí. Giá vốn dùng chung OKX + MEXC. USDT ngoài lịch sử cần khai báo vốn đầu kỳ.')
+    result['warnings'].append('Đọc thêm lịch sử trước kỳ để đủ giá vốn và lệnh tạo trước kỳ nhưng hoàn tất trong kỳ. Tồn sổ không phải số dư ví trên sàn.')
     return result

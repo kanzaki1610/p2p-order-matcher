@@ -361,11 +361,12 @@ Price-only manual SELL previews likewise retain the remaining amount explicitly.
 The Lời/Lỗ tab filters completed USDT/VND orders by Vietnamese calendar day,
 month or an inclusive date range, with OKX/MEXC/all presentation filters. A
 separate reporting ledger imports authenticated completed history using GETs
-only. OKX imports both account sides; MEXC imports maker history and converts
-the configured API-side convention to the account's actual BUY/SELL direction.
+only. OKX imports both account sides. MEXC reads all-account completed history and
+a complete maker-membership history separately, so maker and taker directions
+are identified without guessing from a counterparty badge.
 No bank-account details or counterparties are stored in this ledger.
 
-Reports consistently use order **creation time**, not inferred completion time.
+Reports consistently use verified **completion time**, never a guessed creation-time fallback.
 FIFO cost lots are shared across both exchanges and built from history before
 the displayed period. Filtering one exchange does not discard purchases on the
 other. Profit is gross, before fees, and estimated from available imported data.
@@ -378,7 +379,7 @@ History sync runs as a bounded background read job with per-venue outcomes,
 pagination/deduplication checks, no partial successful coverage on an error,
 and a visible last-sync timestamp. Reimporting a successfully read range updates
 the same exchange/order key rather than duplicating orders. API retention,
-MEXC taker orders, fees and trades outside these sources are not invented.
+fees and trades outside these sources are not invented.
 New reporting tables are created by the existing schema-scoped create_all;
 no new environment variables or secrets are required. Reporting endpoints use
 the same primary dashboard authentication and Cache-Control: no-store.

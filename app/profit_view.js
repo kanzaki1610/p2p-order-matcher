@@ -48,8 +48,8 @@ window.createProfitView=function({api,notify,fmt,when}){
   $('profitSyncStatus').textContent=syncText(r.sync);
   $('profitDaily').replaceChildren(table(['Ngày VN','Lệnh','Tiền mua','Tiền bán','Lãi gộp tạm tính'],r.daily.map(d=>[
    d.date,String(d.orders),fmt(d.buy_fiat)+'đ',fmt(d.sell_fiat)+'đ',profitCell(d.profit,d.missing_qty)])));
-  $('profitOrders').replaceChildren(table(['Ngày giờ VN','Sàn','Chiều','Mã lệnh','USDT','Đơn giá','Thành tiền','Giá vốn bán','Lãi gộp'],r.rows.map(o=>[
-   when(o.created),o.exchange,o.side==='BUY'?'Mua':'Bán',o.code,fmt(o.quantity),fmt(o.price)+'đ',fmt(o.fiat)+'đ',
+  $('profitOrders').replaceChildren(table(['Hoàn tất VN','Sàn','Chiều','Mã lệnh','USDT','Đơn giá','Thành tiền','Giá vốn bán','Lãi gộp'],r.rows.map(o=>[
+   when(o.completed),o.exchange,o.side==='BUY'?'Mua':'Bán',o.code,fmt(o.quantity),fmt(o.price)+'đ',fmt(o.fiat)+'đ',
    o.side==='SELL'?fmt(o.cost)+'đ':'—',o.side==='SELL'?profitCell(o.profit,o.missing_qty):'—'])));
   $('profitEmpty').hidden=r.row_count>0;
   $('profitPage').textContent=`Trang ${r.page}/${Math.max(1,Math.ceil(r.row_count/100))} · ${r.row_count} lệnh`;
@@ -67,7 +67,7 @@ window.createProfitView=function({api,notify,fmt,when}){
    $('profitLoadStatus').textContent='Đang tính từ lịch sử đã lưu…';
    const r=await api('profit?'+new URLSearchParams({...p,exchange:$('profitExchange').value,page}));
    if(n!==generation)return;
-   render(r);$('profitLoadStatus').textContent='Giờ Việt Nam · Chỉ lệnh đã hoàn tất · Theo ngày tạo lệnh';
+   render(r);$('profitLoadStatus').textContent='Giờ Việt Nam · Chỉ lệnh đã hoàn tất · Theo ngày hoàn tất';
   }catch(e){if(n===generation){$('profitLoadStatus').textContent=e.message;notify(e.message,true);}}
  }
  function watch(id){
