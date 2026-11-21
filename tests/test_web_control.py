@@ -23,6 +23,8 @@ KEY='WEB-TEST-ADMIN-ONLY'
 
 @pytest.fixture
 def client(monkeypatch):
+    from app import okx_buy_budget
+    monkeypatch.setattr(okx_buy_budget,'read_buy_quantum',AsyncMock(return_value=__import__('decimal').Decimal('0.01')))
     monkeypatch.setattr(web.settings,'primary_web_control_enabled',True)
     monkeypatch.setattr(web.settings,'dashboard_admin_key',KEY)
     monkeypatch.setattr(web.settings,'database_schema','public')

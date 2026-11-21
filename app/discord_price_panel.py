@@ -131,6 +131,21 @@ async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=No
             balance=await wallet(client,'OKX')
             if Decimal(terms['cryptoAmount'])>stock_quantity(balance['available']):
                 raise ValueError('Số USDT muốn đăng bán vượt số dư ví P2P khả dụng; không cộng lượng đã bán của quảng cáo cũ.')
+        if side=='BUY' and 'cryptoAmount' in terms:
+            from .okx_buy_budget import read_buy_quantum
+            from decimal import ROUND_UP
+            quantum=await read_buy_quantum(client)
+            requested=Decimal(terms['cryptoAmount'])
+            # The Max-derived form may have eight decimals, while OKX USDT/VND
+            # accepts only its advertised cryptoScale. Show the exact normalized
+            # amount in the confirmation; never silently change a confirmed draft.
+            normalized=requested.quantize(quantum,rounding=ROUND_UP)
+            upper=terms.get('maxOrderLimit') or ad.get('maxOrderSize')
+            if upper is not None and Decimal(upper)<=requested*price:
+                normalized=max(normalized,((Decimal(upper)+1)/price).quantize(quantum,rounding=ROUND_UP))
+            if upper is not None and Decimal(upper)>normalized*price-1:
+                raise ValueError('Max mua vượt giá trị USDT theo độ chính xác OKX; chỉnh lại Max hoặc số USDT trước khi gửi.')
+            if normalized!=requested:terms['cryptoAmount']=format(normalized,'f')
     snapshot=ad_snapshot(ad)
     if remaining is not None:
         snapshot['_wallet_remaining']=str(remaining)
@@ -169,6 +184,12 @@ async def manual_confirm(db,owner,draft_id):
         expected=json.loads(stored.snapshot_json) if stored else None
         wallet_remaining=expected.pop('_wallet_remaining',None) if expected else None
         if stored and ad_snapshot(ad)!=expected: raise ValueError('Giá/số lượng/hạn mức đã thay đổi từ lúc xem trước; hãy tạo xác nhận mới.')
+        if slot.side=='BUY' and 'cryptoAmount' in terms:
+            from .okx_buy_budget import read_buy_quantum
+            quantum=await read_buy_quantum(client)
+            value=Decimal(terms['cryptoAmount'])
+            if value!=value.quantize(quantum):
+                raise ValueError('Độ chính xác số USDT đã thay đổi hoặc xác nhận cũ có quá nhiều số lẻ; tạo bản xem trước mới. Chưa gửi OKX.')
         if wallet_remaining is not None:
             if Decimal(terms.get('cryptoAmount','0'))!=Decimal(wallet_remaining):
                 raise ValueError('Bản xác nhận cũ đã cộng lượng USDT của quảng cáo cũ; bấm Tất cả và tạo xác nhận mới. Chưa gửi OKX.')
