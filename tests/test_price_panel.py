@@ -11,6 +11,8 @@ from app import discord_price_panel as ui
 
 @pytest.fixture
 def db(monkeypatch):
+    from app import okx_buy_budget
+    monkeypatch.setattr(okx_buy_budget,'read_buy_quantum',AsyncMock(return_value=__import__('decimal').Decimal('0.01')))
     monkeypatch.setattr(ui.settings,'okx_ad_pricing_enabled',True)
     engine=create_engine('sqlite://');Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -148,3 +150,33 @@ def test_signed_buttons_require_owner_and_pricing_flag(monkeypatch,allowed):
     raw=json.dumps(payload).encode();stamp=str(int(time.time()))
     response=TestClient(app).post('/webhooks/discord',content=raw,headers={'X-Signature-Timestamp':stamp,'X-Signature-Ed25519':key.sign(stamp.encode()+raw).signature.hex()})
     assert response.json()['type']==(9 if allowed else 4)
+
+@pytest.mark.parametrize('scale,expected',[('0.01','17197.58'),('0.001','17197.577')])
+def test_buy_max_derived_quantity_uses_authenticated_scale(db,monkeypatch,scale,expected):
+    from app import okx_buy_budget
+    import json
+    monkeypatch.setattr(okx_buy_budget,'read_buy_quantum',AsyncMock(return_value=Decimal(scale)))
+    row={**ad(),'cryptoAmount':'8978.95','minOrderSize':'50000000','maxOrderSize':'50000000'}
+    monkeypatch.setattr(ui,'read_ad',AsyncMock(return_value=row))
+    post=AsyncMock();monkeypatch.setattr(ui,'request',post)
+    result=asyncio.run(ui.manual_preview(db,'owner','BUY',1,Decimal('25585'),
+        {'cryptoAmount':'17197.57670511','minOrderLimit':'50000000','maxOrderLimit':'440000000'}))
+    terms=json.loads(db.query(ui.ManualAdTerms).one().terms_json)
+    assert terms['cryptoAmount']==expected and terms['maxOrderLimit']=='440000000'
+    assert Decimal(expected)*25585-1>=440000000
+    assert expected in result['content']
+    post.assert_not_awaited()
+
+
+def test_legacy_unrounded_buy_confirmation_stops_before_post(db,monkeypatch):
+    from app import okx_buy_budget
+    import json
+    row={**ad(),'cryptoAmount':'1000','minOrderSize':'1000000','maxOrderSize':'2000000'}
+    monkeypatch.setattr(ui,'read_ad',AsyncMock(return_value=row))
+    asyncio.run(ui.manual_preview(db,'owner','BUY',1,Decimal('26060'),{'cryptoAmount':'1000.12345'}))
+    draft=db.query(ui.ManualPriceDraft).one();stored=db.query(ui.ManualAdTerms).one()
+    stored.terms_json=json.dumps({'cryptoAmount':'1000.12345'});db.commit()
+    post=AsyncMock();monkeypatch.setattr(ui,'request',post)
+    with pytest.raises(ValueError,match='số lẻ'):
+        asyncio.run(ui.manual_confirm(db,'owner',draft.id))
+    post.assert_not_awaited()
