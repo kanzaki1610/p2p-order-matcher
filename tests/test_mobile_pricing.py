@@ -95,3 +95,13 @@ def test_dashboard_changed_id_can_recover_when_globally_paused(db,monkeypatch):
     assert 'Đã lưu' in reply and not db.query(OKXSlot).one().auto_enabled
     assert db.query(worker.OKXAdPriceAttempt).one().state=='IDLE'
     assert not controls.pricing_active(db)
+
+@pytest.mark.parametrize('code',['55651','55349','50011'])
+def test_auto_read_failure_keeps_state_and_reports_real_okx_code(db,monkeypatch,code):
+    from app.okx_release import OKXRequestError
+    slot=db.query(OKXSlot).one();slot.auto_enabled=False;db.commit()
+    monkeypatch.setattr(controls,'read_ad',AsyncMock(side_effect=OKXRequestError('OKX HTTP 400; mã API: '+code+'.')))
+    reply=asyncio.run(controls.execute_price_command(command('auto',chieu='BUY',slot=1,bat=True),db,'owner'))
+    assert code in reply and 'lỗi nội bộ' not in reply.lower()
+    assert not slot.auto_enabled
+    if code in {'55651','55349'}:assert 'Chọn từ quảng cáo của tôi' in reply

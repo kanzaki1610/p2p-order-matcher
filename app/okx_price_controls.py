@@ -11,6 +11,7 @@ from .okx_ads import read_ad, number
 from .okx_cost import read_last_buy_cost, read_pricing_cost, cost_summary, cost_revision, save_cost
 from .okx_rank import read_rank_plan
 from .diagnostics import error_detail
+from .okx_release import OKXRequestError, failure_reason
 
 
 def validate_rank(rank):
@@ -187,6 +188,14 @@ async def execute_price_command(data, db, user_id):
         except ValueError as error:
             db.rollback()
             return 'Chưa thay đổi cấu hình: ' + str(error)
+        except OKXRequestError as error:
+            db.rollback()
+            reason=failure_reason(error)
+            if reason in {'OKX HTTP 400; mã API: 55651.','OKX HTTP 400; mã API: 55349.'}:
+                return ('Chưa bật Auto: ID quảng cáo trên slot không còn khả dụng trên OKX. '
+                    'Mở Quảng cáo trên sàn → Chọn từ quảng cáo của tôi, gắn ID đang hoạt động rồi bật lại. '
+                    + reason)
+            return 'Chưa thay đổi cấu hình; chưa xác minh được quảng cáo trên OKX: '+reason
         except Exception as error:
             db.rollback()
             return 'Chưa hoàn tất thao tác. Dùng /gia trangthai để kiểm tra trước khi thử lại: ' + error_detail(error)
