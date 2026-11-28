@@ -52,3 +52,18 @@ Giao diện được kiểm tra bằng database bộ nhớ, không có worker g�
 Nguồn giao thức: tài liệu OKX P2P “API Specs - External (1).pdf”, mục 9.2:
 POST `/api/v5/p2p/chat/send-message`, `orderId`, `content`, `contentType=101`;
 chỉ ghi Đã gửi khi phản hồi `isSentSuccessfully` là boolean true.
+
+## Giảm độ trễ phát hiện lệnh (2026-11-28)
+
+Worker tin nhắn đọc danh sách lệnh pending trực tiếp mỗi chu kỳ 5 giây, tối đa
+3 trang, thay vì chỉ chờ receipt do vòng đồng bộ/đối chiếu/mở khóa tạo ra.
+Chỉ nhập lệnh thuộc chiều đã bật, tạo sau thời điểm bật và còn hiệu lực.
+Thông báo Discord và vòng đồng bộ đầy đủ vẫn dùng hồ sơ chung như trước.
+Lỗi đọc nhanh không chặn xử lý tin đang chờ từ hồ sơ đã lưu.
+
+Chu kỳ 5 giây tính từ lúc bắt đầu, không cộng thêm 5 giây sau thời gian xử lý.
+Việc gửi vẫn đọc lại chi tiết, xác minh mã lệnh/chiều/số tiền/số USDT/cấu hình,
+claim bền vững trước POST và giữ giới hạn 2 giây giữa các lần claim. Không
+phát lại tin UNKNOWN/SUBMITTING. Phát hiện nhanh không đảm bảo gửi đúng 5 giây:
+độ trễ của OKX, lỗi mạng, giới hạn API và hàng đợi vẫn có thể kéo dài thời gian.
+Không có env mới, không đổi nội dung hoặc công tắc tin nhắn.
