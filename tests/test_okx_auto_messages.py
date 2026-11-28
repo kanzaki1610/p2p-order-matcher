@@ -16,6 +16,7 @@ from app.okx_sync import OKXOrderReceipt
 
 @pytest.fixture
 def db(monkeypatch):
+    monkeypatch.setattr(messages,'read_orders',AsyncMock(return_value=[]))
     for name, value in dict(primary_web_control_enabled=True, database_schema='public', okx_p2p_enabled=True,
             okx_api_key='test-key', okx_api_secret='test-secret', okx_api_passphrase='test-pass').items():
         monkeypatch.setattr(messages.settings, name, value)
@@ -226,3 +227,41 @@ def test_new_orders_are_throttled_without_losing_pending_work(db, monkeypatch):
     assert send.await_count == 2
     run(db)
     assert send.await_count == 2
+
+@pytest.mark.parametrize('side',['BUY','SELL'])
+def test_fast_discovery_sends_without_waiting_for_normal_sync(db,monkeypatch,side):
+    activate(db,side)
+    row=seed(db,side);code=row['orderId']
+    db.query(OKXOrderReceipt).delete();db.query(P2POrder).delete();db.commit()
+    assert db.query(P2POrder).count()==0
+    monkeypatch.setattr(messages,'read_orders',AsyncMock(return_value=[row]))
+    read,send=mocks(monkeypatch,row)
+    run(db);db.expire_all();run(db)
+    assert db.get(messages.AutoMessageDelivery,code).state=='SENT'
+    assert db.query(P2POrder).count()==1
+    send.assert_awaited_once()
+    assert db.get(OKXOrderReceipt,code).notified_state is None
+
+
+def test_list_failure_does_not_block_saved_message_or_replay_unknown(db,monkeypatch):
+    activate(db);row=seed(db);messages.enqueue(db)
+    monkeypatch.setattr(messages,'read_orders',AsyncMock(side_effect=httpx.ReadTimeout('private')))
+    read,send=mocks(monkeypatch,row)
+    run(db);send.assert_awaited_once()
+    db.get(messages.AutoMessageDelivery,row['orderId']).state='UNKNOWN';db.commit()
+    run(db);send.assert_awaited_once()
+
+
+@pytest.mark.parametrize('change',['disabled_side','old','terminal','wrong_currency'])
+def test_fast_reader_skips_ineligible_order(db,monkeypatch,change):
+    activate(db,'SELL');row=seed(db,'SELL')
+    db.query(OKXOrderReceipt).delete();db.query(P2POrder).delete();db.commit()
+    if change=='disabled_side':row['side']='buy'
+    if change=='old':row['createdTimestamp']=str(int((messages.now()-timedelta(seconds=1)).timestamp()*1000))
+    if change=='terminal':row['orderStatus']='cancelled'
+    if change=='wrong_currency':row['fiatCurrency']='USD'
+    monkeypatch.setattr(messages,'read_orders',AsyncMock(return_value=[row]))
+    read,send=mocks(monkeypatch,row)
+    run(db)
+    assert db.query(messages.AutoMessageDelivery).count()==0
+    send.assert_not_awaited()

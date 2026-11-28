@@ -17,6 +17,7 @@ from .config import settings
 from . import primary_controls
 from .models import P2POrder, OKXAuditLog
 from .okx_sync import OKXOrderReceipt
+from .okx_sync import read_orders, upsert
 from .okx_release import detail, request, failure_reason
 
 logger = logging.getLogger('uvicorn.error.okx_auto_messages')
@@ -150,6 +151,34 @@ def finish(db, code, state, reason='', sent=False, expected='PENDING'):
     db.commit()
 
 
+async def discover(db, client):
+    """Fast authenticated pending-list reader, independent of bank/release sync."""
+    configs={r.side:r for r in db.scalars(select(AutoMessageConfig).where(AutoMessageConfig.enabled.is_(True)))}
+    if not configs:return
+    # Bounded pagination: normal full sync remains responsible for all history.
+    for page in range(1,4):
+        rows=await read_orders(client,page)
+        for row in rows:
+            cfg=configs.get(str(row.get('side')).upper())
+            if cfg is None or not eligible(row,cfg):continue
+            code=str(row['orderId'])
+            if db.get(AutoMessageDelivery,code) is not None:continue
+            try:
+                order=db.scalar(select(P2POrder).where(P2POrder.order_code==code))
+                if order is None or db.get(OKXOrderReceipt,code) is None:
+                    upsert(db,row)
+                # Sending still requires fresh detail, matching amounts/side and
+                # the same config revision immediately before the durable claim.
+                db.add(AutoMessageDelivery(order_id=code,side=cfg.side,body=cfg.body,revision=cfg.revision))
+                db.commit()
+            except IntegrityError:
+                db.rollback()  # A concurrent normal sync/message worker won.
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                db.rollback()
+                logger.warning('OKX message discovery rejected malformed order')
+        if len(rows)<100:break
+
+
 async def process(db, client, code):
     if not enabled() or not configured(): return
     record = db.get(AutoMessageDelivery, code, populate_existing=True)
@@ -201,6 +230,11 @@ async def process(db, client, code):
 
 async def cycle(db, client):
     if not enabled() or not configured(): return
+    try:await discover(db,client)
+    except asyncio.CancelledError:raise
+    except Exception:
+        db.rollback()
+        logger.warning('OKX fast message discovery unavailable; processing saved pending messages')
     enqueue(db)
     codes = db.scalars(select(AutoMessageDelivery.order_id).where(AutoMessageDelivery.state == 'PENDING')
         .order_by(AutoMessageDelivery.created_at).limit(20)).all()
@@ -209,10 +243,11 @@ async def cycle(db, client):
 
 async def message_loop():
     while enabled():
+        started=asyncio.get_running_loop().time()
         try:
             async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
                 with SessionLocal() as db: await cycle(db, client)
         except asyncio.CancelledError: raise
         except Exception:
             logger.warning('OKX auto-message cycle failed; no uncertain chat request will be repeated')
-        await asyncio.sleep(5)
+        await asyncio.sleep(max(.1,5-(asyncio.get_running_loop().time()-started)))
