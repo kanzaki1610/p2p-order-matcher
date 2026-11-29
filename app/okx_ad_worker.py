@@ -25,7 +25,7 @@ from .okx_release import request, failure_reason
 from .okx_ad_limits import OKXAutoLimits, OKXPendingLimits, OKXPendingSellQuantity, price_limits, limits_match, sell_quantity_matches
 from . import okx_buy_budget as buy_budget
 from . import okx_replacement as replacement
-from .pricing_recheck import due as recheck_due
+from .pricing_recheck import due as recheck_due, rate_limited, rate_cooldown, rate_waiting
 from .okx_market_follow import MarketCycle
 from .telegram_commands import format_vietnam_time
 
@@ -321,6 +321,7 @@ async def process_ad_pricing(db, client):
             # Share the write interval across BUY/SELL slots and worker restarts.
             # A protective hide is not delayed by ordinary price changes.
             if plan["action"] == "UPDATE_PRICE":
+                if rate_waiting(db):continue
                 latest = db.scalar(select(func.max(OKXAdPriceAttempt.last_action_at)))
                 latest_utc = (latest.astimezone(timezone.utc) if latest.tzinfo else latest.replace(tzinfo=timezone.utc)) if latest else None
                 if latest_utc and (now - latest_utc).total_seconds() < max(30, settings.okx_ad_min_update_seconds):
@@ -461,6 +462,7 @@ async def process_ad_pricing(db, client):
             if attempt:
                 if not reconciling:
                     attempt.reason = safe_failure(error)[:500]
+                    if rate_limited(attempt.reason):rate_cooldown(db)
                 db.commit()
                 if (attempt.state == 'IDLE' and isinstance(error, buy_budget.BuyBudgetError)
                         and str(error).startswith('Có lệnh mua đang chờ xử lý;')):
