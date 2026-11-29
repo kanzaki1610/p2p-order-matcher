@@ -283,7 +283,7 @@ def test_55147_recovers_then_operator_can_rebind_without_new_exchange_write(db,m
 def test_unproven_attempt_stays_locked(db,monkeypatch,case):
     attempt=db.query(recovery.OKXAdPriceAttempt).one();row=ad()
     if case=='timeout':attempt.reason='Hết thời gian chờ OKX; chưa xác định yêu cầu đã được xử lý hay chưa.'
-    if case=='429':attempt.reason='OKX HTTP 429; mã API: 50011.'
+    if case=='429':attempt.reason='OKX HTTP 429; mã API: 50013.'
     if case=='other400':attempt.reason='OKX HTTP 400; mã API: 50000.'
     if case=='same_target':row['unitPrice']='26350'
     if case=='changed_price':row['unitPrice']='27560'
@@ -467,7 +467,7 @@ def test_manual_recovery_requires_unique_complete_unchanged_evidence(db,monkeypa
     if case=='target_price':row['unitPrice']=str(attempt.price)
     if case=='unknown_terms':terms.terms_json=json.dumps({'online':'true'})
     if case=='timeout':attempt.reason='Hết thời gian chờ OKX'
-    if case=='429':attempt.reason='OKX HTTP 429; mã API: 50011.'
+    if case=='429':attempt.reason='OKX HTTP 429; mã API: 50013.'
     if case=='new_id':attempt.result_ad_id='456'
     if case=='pending_limits':db.add(recovery.OKXPendingLimits(slot_id=attempt.slot_id,ad_id='123',minimum=1,maximum=2))
     db.commit();monkeypatch.setattr(recovery,'read_ad',AsyncMock(return_value=row))
@@ -617,3 +617,28 @@ def test_manual_504_recovery_reads_only_exact_consumed_intent(db,monkeypatch,cas
     assert not slot.auto_enabled
     post.assert_not_awaited()
 
+
+@pytest.mark.parametrize('side',['BUY','SELL'])
+@pytest.mark.parametrize('hidden',[False,True])
+@pytest.mark.parametrize('status',[200,400,429])
+def test_explicit_50011_reconciles_old_owned_ad_without_replay(db,monkeypatch,side,hidden,status):
+    slot=db.query(OKXSlot).one();slot.side=side
+    attempt=db.query(recovery.OKXAdPriceAttempt).one()
+    attempt.reason=f'OKX HTTP {status}; mã API: 50011.';db.commit()
+    row={**ad(),'side':side.lower(),'isHidden':hidden}
+    reader=AsyncMock(return_value=row);monkeypatch.setattr(recovery,'read_ad',reader)
+    monkeypatch.setattr(recovery.asyncio,'sleep',AsyncMock())
+    result=asyncio.run(recovery.recover_slot(db,'auto',side,2,automatic=True))
+    assert attempt.state=='IDLE' and slot.auto_enabled is (not hidden),result
+    assert '50011' in result
+    assert reader.await_count==2
+    from app.pricing_recheck import rate_waiting
+    assert rate_waiting(db)
+
+
+def test_50011_changed_second_read_keeps_lock(db,monkeypatch):
+    a=db.query(recovery.OKXAdPriceAttempt).one();a.reason='OKX HTTP 400; mã API: 50011.';db.commit()
+    monkeypatch.setattr(recovery,'read_ad',AsyncMock(side_effect=[ad(),ad(price='26000')]))
+    monkeypatch.setattr(recovery.asyncio,'sleep',AsyncMock())
+    asyncio.run(recovery.recover_slot(db,'auto','SELL',2,automatic=True))
+    assert a.state=='UNKNOWN'

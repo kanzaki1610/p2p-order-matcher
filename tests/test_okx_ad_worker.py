@@ -676,3 +676,13 @@ def test_market_mode_worker_waits_without_falling_back_to_rank(db,setup,monkeypa
     run(db)
     reader.assert_awaited_once();rank.assert_not_awaited();post.assert_not_awaited()
     assert setup.auto_enabled
+
+
+def test_explicit_rate_cooldown_blocks_price_post(db,setup,monkeypatch):
+    from app.pricing_recheck import rate_cooldown
+    rate_cooldown(db);db.commit()
+    monkeypatch.setattr(worker,'read_ad',AsyncMock(return_value=ad()))
+    monkeypatch.setattr(worker,'read_rank_plan',AsyncMock(return_value=plan()))
+    post=AsyncMock();monkeypatch.setattr(worker,'request',post)
+    run(db)
+    post.assert_not_awaited()
