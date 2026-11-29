@@ -37,3 +37,19 @@ def due(db, key, identity, now=None):
     ).values(identity=identity, tries=tries, next_at=now + min(300, 30 * 2 ** min(tries-1, 4))))
     db.commit()
     return changed.rowcount == 1
+
+
+def rate_limited(reason):
+    return reason in {f'OKX HTTP {status}; mã API: 50011.' for status in (200,400,429)}
+
+
+def rate_cooldown(db, now=None):
+    now=time.time() if now is None else now
+    row=db.get(PricingRecheck,'OKX:RATE',populate_existing=True)
+    db.merge(PricingRecheck(key='OKX:RATE',identity='50011',tries=0,
+        next_at=max(row.next_at if row else 0,now+120)))
+
+
+def rate_waiting(db, now=None):
+    row=db.get(PricingRecheck,'OKX:RATE',populate_existing=True)
+    return bool(row and row.next_at>(time.time() if now is None else now))

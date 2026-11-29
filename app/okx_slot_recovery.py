@@ -3,6 +3,8 @@ import json
 from datetime import datetime, timezone
 from sqlalchemy import select, update
 import httpx
+import asyncio
+from .pricing_recheck import rate_limited, rate_cooldown
 from .config import settings
 from .models import OKXSlot, OKXAuditLog
 from .okx_ads import read_ad, number
@@ -117,6 +119,7 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
     unavailable=False
     discovered=False
     replacement_before=replacement.snapshot(db,slot.id)
+    rejected_rate=rate_limited(attempt.reason) and attempt.action=='UPDATE_PRICE' and not attempt.result_ad_id
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             if manual is not None and (attempt.result_ad_id or attempt.reason=='OKX HTTP 504; phản hồi không phải JSON.'):
@@ -144,6 +147,13 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
                         raise ValueError('ID cũ vẫn có trong danh sách quảng cáo; giữ khóa để kiểm tra lại.')
                     unavailable=True
                     ad={'isHidden':None}
+            if rejected_rate:
+                from .ad_visibility import fingerprint
+                first=fingerprint('OKX',ad)
+                await asyncio.sleep(2)
+                ad=await read_ad(client,code)
+                if fingerprint('OKX',ad)!=first:
+                    raise ValueError('Quảng cáo vừa thay đổi trong lúc xác minh 50011; chờ kiểm tra lại.')
         if not unavailable and (ad.get('side') != side.lower() or ad.get('type') != 'limit'
                 or ad.get('status') != 'new' or type(ad.get('isHidden')) is not bool):
             raise ValueError('Quảng cáo không còn hoạt động đúng chiều/loại hoặc thiếu trạng thái hiển thị.')
@@ -167,9 +177,9 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
             # never show it or treat a timeout/429 as a rejection.
             rejected_55147 = attempt.reason == 'OKX HTTP 400; mã API: 55147.'
             if (attempt.action != 'UPDATE_PRICE'
-                    or attempt.reason not in {'OKX HTTP 400; mã API: 55723.', 'OKX HTTP 400; mã API: 55147.'}
+                    or (attempt.reason not in {'OKX HTTP 400; mã API: 55723.', 'OKX HTTP 400; mã API: 55147.'} and not rejected_rate)
                     or current != slot.current_price or current == attempt.price
-                    or (ad['isHidden'] is not attempt.hidden and not rejected_55147)):
+                    or (ad['isHidden'] is not attempt.hidden and not rejected_55147 and not rejected_rate)):
                 raise ValueError('Chưa có bằng chứng yêu cầu cũ bị từ chối hoặc hoàn tất; tiếp tục giữ khóa.')
             if ((budget_pending and budget_pending.old_ad_id != attempt.old_ad_id)
                     or (pending and pending.ad_id != attempt.old_ad_id)):
@@ -239,9 +249,16 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
         attempt.paused_by_floor = False
     if automatic and unavailable:
         slot.auto_enabled = False
+    if rejected_rate:
+        rate_cooldown(db)
+        if ad.get('isHidden') is True:
+            slot.auto_enabled=False
+            attempt.paused_by_floor=False
     db.commit()
-    rejected_code = '55147' if before['reason'] == 'OKX HTTP 400; mã API: 55147.' else '55723'
+    rejected_code = '50011' if rejected_rate else '55147' if before['reason'] == 'OKX HTTP 400; mã API: 55147.' else '55723'
     conclusion = 'Đã xác minh kết quả yêu cầu cũ.' if outcome == 'CONFIRMED' else f'OKX đã trả lỗi 400/{rejected_code}; quảng cáo cũ vẫn giữ giá trước yêu cầu. Đã lưu hồ sơ lỗi và gỡ khóa.'
+    if rejected_rate:
+        conclusion='Đã xác minh hai lần: OKX trả mã 50011, quảng cáo cũ vẫn giữ giá trước yêu cầu. Đã gỡ khóa; chờ ít nhất 120 giây trước lần đổi giá mới.'
     if discovered:
         conclusion='Đã tìm và xác minh duy nhất quảng cáo thay thế sau lỗi 504. Đã cập nhật ID slot và giữ chuỗi ngân sách cũ; không gửi lại yêu cầu đổi giá.'
     if manual is not None:
