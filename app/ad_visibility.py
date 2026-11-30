@@ -261,7 +261,7 @@ async def advertisements(db,exchange,side,page=1):
             code=str(row.get('adId' if exchange=='OKX' else 'advNo',''))
             if not re.fullmatch(r'[0-9]{1,30}' if exchange=='OKX' else r'a[0-9]{1,30}',code) or code in seen:continue
             seen.add(code)
-            card={'ad_id':code,'side':side,'on':None,'price':None,'available':None,'reason':'Chưa xác minh','token':None,'pending':False,'slots':[]}
+            card={'ad_id':code,'side':side,'on':None,'price':None,'available':None,'minimum':None,'maximum':None,'reason':'Chưa xác minh','token':None,'pending':False,'slots':[]}
             try:
                 # OKX's active-list schema can omit isHidden; read owned detail for lamps.
                 available=quantity(row.get('availableAmount' if exchange=='OKX' else 'availableQuantity'))
@@ -271,7 +271,11 @@ async def advertisements(db,exchange,side,page=1):
                 if exchange=='OKX' and available==0:
                     state={'on':False,'available':'0','reason':'Hết USDT còn giao dịch','can_show':False}
                 else:state=lamp(exchange,row)
-                card.update(state,price=str(quantity(row.get('unitPrice' if exchange=='OKX' else 'price'))))
+                minimum=row.get('minOrderSize' if exchange=='OKX' else 'minSingleTransAmount')
+                maximum=row.get('maxOrderSize' if exchange=='OKX' else 'maxSingleTransAmount')
+                card.update(state,price=str(quantity(row.get('unitPrice' if exchange=='OKX' else 'price'))),
+                    minimum=str(quantity(minimum)) if minimum is not None else None,
+                    maximum=str(quantity(maximum)) if maximum is not None else None)
                 guard=db.get(AdVisibilityGuard,exchange+':'+code,populate_existing=True)
                 card['pending']=bool(guard and guard.state!='IDLE')
                 if exchange=='MEXC' or type(row.get('isHidden')) is bool:
