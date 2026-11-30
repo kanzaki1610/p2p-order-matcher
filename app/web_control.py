@@ -152,7 +152,7 @@ async def visibility_check(exchange:Literal['OKX','MEXC'],side:Literal['BUY','SE
 
 class Action(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    action: Literal['ad','rank','follow','market_follow','cost','cost_switch','limits','manual','manual_confirm','manual_cancel',
+    action: Literal['ad','rank','follow','market_follow','cost','cost_switch','limits','manual','quick','manual_confirm','manual_cancel',
         'recover','adopt_preview','adopt_confirm','adopt_cancel','auto','pause','resume','stop_all','release']
     exchange: Literal['OKX','MEXC']='OKX'
     side: Literal['BUY','SELL']='BUY'
@@ -284,10 +284,23 @@ async def dispatch(db, data):
     prefix='price' if exchange=='OKX' else 'mprice'
     ui=okx_ui if exchange=='OKX' else mexc_ui
     allowed={'ad':{'ad_id'},'rank':{'rank'},'follow':{'target','offset','bound'},'cost':{'cost'},
-             'limits':{'minimum'},'manual':{'price','quantity','minimum','maximum','quantity_mode'}}
+             'limits':{'minimum'},'manual':{'price','quantity','minimum','maximum','quantity_mode'},
+             'quick':{'ad_id','price','maximum','quantity'}}
     values={k:str(v).strip() for k,v in data.fields.items()}
     if set(values)-allowed.get(action,set()) or any(len(v)>150 for v in values.values()):
         raise ValueError('Trường cấu hình không hợp lệ.')
+    if action=='quick':
+        if exchange!='OKX':
+            raise ValueError('Sửa nhanh trên thẻ quảng cáo hiện chỉ hỗ trợ OKX.')
+        if not values.get('ad_id'):
+            raise ValueError('Thiếu ID quảng cáo cần sửa.')
+        required={'price','maximum'} if side=='BUY' else {'quantity'}
+        if set(values)-{'ad_id',*required} or not required.issubset(values):
+            raise ValueError('Thông số sửa nhanh không đúng với chiều quảng cáo.')
+        result=await okx_ui.quick_slot_preview(db,OWNER,side,n,values,values['ad_id'])
+        db.add(OKXAuditLog(action='WEB_CONTROL_QUICK_'+side,actor=OWNER,detail=f'OKX {side} slot {n}; ad={values["ad_id"]}'))
+        db.commit()
+        return translate(result,exchange,side,n)
     if action=='market_follow':
         if exchange!='OKX':raise ValueError('Bám thị trường chỉ hỗ trợ OKX.')
         from .okx_market_follow import save_mode

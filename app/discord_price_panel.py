@@ -3,7 +3,7 @@ import re
 import uuid
 import json
 from datetime import datetime, timezone, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import httpx
 from sqlalchemy import String, Integer, Numeric, DateTime, Boolean, Text, select, update
 from sqlalchemy.orm import Mapped, mapped_column
@@ -165,6 +165,41 @@ async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=No
     for key,label in [('cryptoAmount','Số lượng USDT'),('minOrderLimit','Tối thiểu VND'),('maxOrderLimit','Tối đa VND')]:
         details+=f'\n{label}: {snapshot[key] or "chưa có dữ liệu"} → {terms[key] if key in terms else "giữ nguyên"}'
     return {'content':f'**Xác nhận cập nhật quảng cáo {side} slot {slot_number}**\nID {slot.adv_id}\nGiá hiện tại {ad["unitPrice"]}đ → {price}đ/USDT.{details}\nAuto của slot sẽ tắt; quảng cáo {"giữ ẩn" if ad["isHidden"] else "giữ hiển thị"}. Các thiết lập khác giữ nguyên.\nXác nhận hết hạn sau 5 phút.','components':[{'type':1,'components':[button('Xác nhận gửi OKX','confirm:'+draft.id,3),button('Hủy','cancel:'+draft.id)]}]}
+
+
+async def quick_slot_preview(db, owner, side, slot_number, values, expected_ad_id):
+    """Build a narrowly scoped draft from the live ad behind a dashboard card."""
+    if side not in {'BUY', 'SELL'} or slot_number not in {1, 2}:
+        raise ValueError('Chọn đúng chiều và slot 1 hoặc 2.')
+    slot=db.scalar(select(OKXSlot).where(OKXSlot.side==side,OKXSlot.slot_number==slot_number))
+    if slot is None or not slot.adv_id:
+        raise ValueError('Slot chưa được gắn quảng cáo.')
+    if slot.adv_id != expected_ad_id:
+        raise ValueError('Quảng cáo của slot vừa thay đổi; đọc lại danh sách rồi sửa lại.')
+    async with httpx.AsyncClient(timeout=30) as client:
+        ad=await read_ad(client, slot.adv_id)
+        if ad['side']!=side.lower() or ad.get('type')!='limit' or ad.get('status')!='new':
+            raise ValueError('Quảng cáo không còn hoạt động đúng chiều; đọc lại danh sách trước.')
+        price=number(ad['unitPrice'])
+        lower=number(ad['minOrderSize'])
+        if side=='BUY':
+            requested_price=input_number(values.get('price',''),money=True)
+            upper=input_number(values.get('maximum',''),money=True)
+            if upper<lower:
+                raise ValueError('Max không được nhỏ hơn Min hiện tại của quảng cáo.')
+            from .okx_buy_budget import read_buy_quantum
+            quantum=await read_buy_quantum(client)
+            quantity=((upper+1)/requested_price).quantize(quantum,rounding=ROUND_UP)
+            return await manual_preview(db,owner,side,slot_number,requested_price,
+                {'cryptoAmount':format(quantity,'f'),'maxOrderLimit':str(upper)})
+        quantity=input_number(values.get('quantity','')).quantize(Decimal('0.00000001'),rounding=ROUND_DOWN)
+        if quantity<=0:
+            raise ValueError('Tổng USDT phải lớn hơn 0.')
+        upper=(quantity*price).to_integral_value(rounding=ROUND_DOWN)-1
+        if upper<lower:
+            raise ValueError('Tổng USDT này không đủ cho Min hiện tại của quảng cáo.')
+        return await manual_preview(db,owner,side,slot_number,price,
+            {'cryptoAmount':format(quantity,'f'),'maxOrderLimit':str(upper)})
 
 async def manual_confirm(db,owner,draft_id):
     draft=db.get(ManualPriceDraft,draft_id)

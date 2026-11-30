@@ -159,6 +159,26 @@ def test_manual_preview_uses_existing_controller_and_translates_owned_confirmati
     assert send(client,'manual_confirm',draft_id='a'*32).status_code==400
 
 
+@pytest.mark.parametrize('side,fields',[
+    ('BUY',{'ad_id':'123','price':'26000','maximum':'5000000'}),
+    ('SELL',{'ad_id':'123','quantity':'250'}),
+])
+def test_quick_card_edit_is_narrow_and_requires_a_preview(client,monkeypatch,side,fields):
+    preview=AsyncMock(return_value={'content':'Xem trước sửa nhanh','components':[{'components':[
+        {'label':'Xác nhận','custom_id':'price:confirm:'+'c'*32}]}]})
+    monkeypatch.setattr(web.okx_ui,'quick_slot_preview',preview)
+    response=send(client,'quick',side=side,fields=fields)
+    assert response.status_code==200
+    assert preview.call_args.args[2:4]==(side,1)
+    assert preview.call_args.args[4]==fields and preview.call_args.args[5]=='123'
+    assert response.json()['choices'][0]['action']=='manual_confirm'
+
+
+def test_quick_card_edit_rejects_cross_side_fields(client):
+    response=send(client,'quick',fields={'ad_id':'123','price':'26000','maximum':'5000000','quantity':'1'})
+    assert response.status_code==400
+
+
 def test_adoption_goes_through_same_recovery_controller(client,monkeypatch):
     execute=AsyncMock(return_value={'content':'Đã đọc cấu hình','components':[{'components':[
         {'label':'Xác nhận nhận cấu hình','custom_id':'mprice:adoptconfirm:'+'b'*32}]}]})
