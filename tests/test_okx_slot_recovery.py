@@ -14,6 +14,7 @@ from app import discord_price_panel as ui
 @pytest.fixture
 def db(monkeypatch):
     monkeypatch.setattr(recovery.settings, 'database_schema', 'public')
+    monkeypatch.setattr(recovery.buy_budget, 'read_buy_quantum', AsyncMock(return_value=Decimal('0.01')))
     engine = create_engine('sqlite://')
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as db:

@@ -128,6 +128,11 @@ async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=No
             # Preserve the amount still offered, not its old lifetime total.
             if 'cryptoAmount' not in terms:
                 terms['cryptoAmount']=str(number(ad.get('availableAmount')))
+            from .okx_buy_budget import read_buy_quantum
+            quantum=await read_buy_quantum(client)
+            sell_amount=Decimal(terms['cryptoAmount'])
+            if sell_amount != sell_amount.quantize(quantum):
+                raise ValueError('Số USDT có quá nhiều chữ số thập phân theo quy định OKX. Hãy nhập lại số lượng phù hợp; chưa gửi OKX.')
             balance=await wallet(client,'OKX')
             if Decimal(terms['cryptoAmount'])>stock_quantity(balance['available']):
                 raise ValueError('Số USDT muốn đăng bán vượt số dư ví P2P khả dụng; không cộng lượng đã bán của quảng cáo cũ.')
