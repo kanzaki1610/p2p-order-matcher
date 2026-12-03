@@ -152,7 +152,7 @@ async def visibility_check(exchange:Literal['OKX','MEXC'],side:Literal['BUY','SE
 
 class Action(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    action: Literal['ad','rank','follow','market_follow','cost','cost_switch','limits','manual','quick','manual_confirm','manual_cancel',
+    action: Literal['ad','rank','follow','market_follow','cost','cost_switch','limits','manual','quick','quick_sell_price','manual_confirm','manual_cancel',
         'recover','adopt_preview','adopt_confirm','adopt_cancel','auto','pause','resume','stop_all','release']
     exchange: Literal['OKX','MEXC']='OKX'
     side: Literal['BUY','SELL']='BUY'
@@ -285,10 +285,20 @@ async def dispatch(db, data):
     ui=okx_ui if exchange=='OKX' else mexc_ui
     allowed={'ad':{'ad_id'},'rank':{'rank'},'follow':{'target','offset','bound'},'cost':{'cost'},
              'limits':{'minimum'},'manual':{'price','quantity','minimum','maximum','quantity_mode'},
-             'quick':{'ad_id','price','maximum','quantity'}}
+             'quick':{'ad_id','price','maximum','quantity'},'quick_sell_price':{'ad_id','price'}}
     values={k:str(v).strip() for k,v in data.fields.items()}
     if set(values)-allowed.get(action,set()) or any(len(v)>150 for v in values.values()):
         raise ValueError('Trường cấu hình không hợp lệ.')
+    if action=='quick_sell_price':
+        if exchange!='OKX' or side!='SELL' or set(values)!={'ad_id','price'}:
+            raise ValueError('Chỉ hỗ trợ sửa giá bán OKX với ID quảng cáo và giá.')
+        slot=db.scalar(select(OKXSlot).where(OKXSlot.side==side,OKXSlot.slot_number==n))
+        if slot is None or not slot.adv_id or slot.adv_id!=values['ad_id']:
+            raise ValueError('Quảng cáo của slot vừa thay đổi; đọc lại danh sách.')
+        result=await okx_ui.manual_preview(db,OWNER,side,n,okx_ui.input_number(values['price'],money=True))
+        db.add(OKXAuditLog(action='WEB_CONTROL_QUICK_SELL_PRICE',actor=OWNER,detail=f'OKX SELL slot {n}; ad={slot.adv_id}'))
+        db.commit()
+        return translate(result,exchange,side,n)
     if action=='quick':
         if exchange!='OKX':
             raise ValueError('Sửa nhanh trên thẻ quảng cáo hiện chỉ hỗ trợ OKX.')
