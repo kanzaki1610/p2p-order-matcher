@@ -48,6 +48,23 @@ def test_two_transfers_total_13m_match_once_and_cannot_be_reused(db):
     assert other.status=='WAITING_PAYMENT'
     assert db.query(PaymentAllocation).count()==2
 
+def test_okx_partial_routes_to_manual_review_without_blocking_split_payment(db):
+    o=order(db);db.add(OKXOrderReceipt(order_id=o.order_code));db.commit()
+    first=transfer(db,1300000);decision,matched,score,reasons=match_transaction(db,first)
+    asyncio.run(notifications.notify_match(decision,matched,first,score,reasons))
+    event,message=notifications.notify_event.call_args.args
+    assert event=='REVIEW_REQUIRED_OKX' and 'thiếu 11,700,000' in message
+    assert 'chuyển thêm' in message and o.status=='WAITING_PAYMENT'
+    second=transfer(db,11700000)
+    assert match_transaction(db,second)[0]=='AUTO_MATCHED'
+
+@pytest.mark.parametrize('amount,flag',[(20000,True),(1300000,False),(1299999,True)])
+def test_okx_risk_warning_uses_strict_ten_percent(db,amount,flag):
+    o=order(db);db.add(OKXOrderReceipt(order_id=o.order_code));db.commit()
+    tx=transfer(db,amount);decision,matched,score,reasons=match_transaction(db,tx)
+    asyncio.run(notifications.notify_match(decision,matched,tx,score,reasons))
+    assert ('NGHI VẤN LỪA ĐẢO CAO' in notifications.notify_event.call_args.args[1]) is flag
+
 def test_name_permutation_and_overpayment_can_accumulate(db):
     o=order(db);first=transfer(db,1300000,'BA NGUYEN VAN')
     assert match_transaction(db,first)[0]=='PARTIAL_PAYMENT'
