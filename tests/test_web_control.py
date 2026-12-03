@@ -178,6 +178,15 @@ def test_quick_card_edit_rejects_cross_side_fields(client):
     response=send(client,'quick',fields={'ad_id':'123','price':'26000','maximum':'5000000','quantity':'1'})
     assert response.status_code==400
 
+def test_quick_sell_price_requires_matching_slot_and_returns_preview(client,monkeypatch):
+    with client.factory() as db:
+        db.add(OKXSlot(side='SELL',slot_number=2,adv_id='456',auto_enabled=False));db.commit()
+    preview=AsyncMock(return_value={'content':'Xem trước','components':[]})
+    monkeypatch.setattr(web.okx_ui,'manual_preview',preview)
+    assert send(client,'quick_sell_price',side='SELL',slot=2,fields={'ad_id':'999','price':'26000'}).status_code==400
+    assert send(client,'quick_sell_price',side='SELL',slot=2,fields={'ad_id':'456','price':'26000'}).status_code==200
+    assert preview.await_count==1 and preview.call_args.args[2:4]==('SELL',2)
+
 
 def test_adoption_goes_through_same_recovery_controller(client,monkeypatch):
     execute=AsyncMock(return_value={'content':'Đã đọc cấu hình','components':[{'components':[
