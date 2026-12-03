@@ -98,6 +98,11 @@ async def notify_match(decision, order, tx, score, reasons):
                 return
         parts=funding_parts(db,order) if order and order.id is not None else []
         total=sum((part.amount for part in parts),0) if parts else tx.amount
+        from .okx_sync import OKXOrderReceipt
+        from .mexc_release import MexcOrderReceipt
+        partial_okx=(decision=='PARTIAL_PAYMENT' and order is not None and order.side=='SELL'
+            and db.get(OKXOrderReceipt,order.order_code) is not None
+            and db.get(MexcOrderReceipt,order.order_code) is None)
         labels={'AUTO_MATCHED':'Đã đủ tiền','PARTIAL_PAYMENT':'Chờ chuyển thêm','REVIEW_REQUIRED':'Cần kiểm tra thủ công','UNMATCHED':'Chưa xác định lệnh'}
         order_label='Lệnh tham chiếu' if decision in {'UNMATCHED','REVIEW_REQUIRED'} else 'Lệnh'
         text=f"{labels.get(decision,decision)}\n{order_label}: {order.order_code if order else 'Chưa khớp'}\nNgân hàng: {tx.bank}"
@@ -113,13 +118,17 @@ async def notify_match(decision, order, tx, score, reasons):
         if len(parts)>1:text+=f'\n{len(parts)} khoản: '+ ' + '.join(f'{part.amount:,.0f}' for part in parts[:10])+' VND'
         text+='\nGD: '+', '.join(part.transaction_id for part in parts[:10]) if parts else '\nGD: '+tx.transaction_id
         text+='\nNội dung: '+compact_memo(tx.description)
+        if partial_okx:
+            text+='\nLý do: Tổng tiền nhận chưa đủ. Cần kiểm tra thủ công; có thể người mua sẽ chuyển thêm. Chưa tự mở khóa.'
+            if order.fiat_amount>0 and total*10<order.fiat_amount:
+                text+='\n⚠️ NGHI VẤN LỪA ĐẢO CAO: tổng tiền nhận dưới 10% giá trị lệnh. Đây là cảnh báo rủi ro, chưa kết luận người mua lừa đảo; cần xác minh và theo dõi khoản chuyển tiếp theo.'
         if decision in {'UNMATCHED','REVIEW_REQUIRED'}:
             roots=[reason for reason in reasons if reason.startswith(('Có ','Không auto:','Không có ','Khoản ','Lệnh ','Các khoản ','Chưa ','Giao dịch ','Cấu hình ')) and 'điểm' not in reason.casefold()]
             reason=roots[-1] if roots else 'Chưa đủ căn cứ xác định khoản tiền thuộc lệnh này.'
             text+='\nLý do: '+re.sub(r'\s*\+\d+','',reason)[:900]
         text+='\nVN: '+format_vietnam_time(tx.occurred_at)
         entity=f'match:{decision}:{order.id if order else "none"}:{tx.id}'
-        routed_event=order_review_event(db,decision,order)
+        routed_event=order_review_event(db,'REVIEW_REQUIRED' if partial_okx else decision,order)
         if tx.id is None:await notify_event(routed_event,text)
         else:await notify_once(db,entity,decision,text,sender=lambda event,body:notify_event(routed_event,body))
         if decision=='AUTO_MATCHED' and order and order.status=='PAYMENT_DETECTED':
