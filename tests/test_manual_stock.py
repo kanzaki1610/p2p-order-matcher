@@ -108,6 +108,32 @@ def test_remaining_preview_preserves_history_and_confirm_checks_wallet_again(cli
         assert db.query(OKXSlot).filter_by(side='SELL').one().auto_enabled
 
 
+@pytest.mark.parametrize('minimum,expected', [('20000000', '79499999'), ('80000000', None)])
+def test_quick_sell_price_recalculates_max_and_blocks_incompatible_min(client,monkeypatch,minimum,expected):
+    import json
+    from decimal import Decimal
+    from app import discord_price_panel as ui
+    from app import okx_buy_budget
+    with client.factory() as db:
+        db.add(OKXSlot(side='SELL',slot_number=1,adv_id='456',auto_enabled=False));db.commit()
+        ad=dict(adId='456',side='sell',type='limit',status='new',isHidden=False,unitPrice='27000',
+                cryptoAmount='4000',availableAmount='3000',onHoldAmount='0',minOrderSize=minimum,maxOrderSize='81000000')
+        monkeypatch.setattr(ui,'read_ad',AsyncMock(return_value=ad))
+        monkeypatch.setattr(ui,'read_pricing_cost',AsyncMock(return_value={'mode':'DISABLED'}))
+        monkeypatch.setattr(stock,'wallet',AsyncMock(return_value={'available':'3000'}))
+        monkeypatch.setattr(okx_buy_budget,'read_buy_quantum',AsyncMock(return_value=Decimal('0.01')))
+        if expected is None:
+            with pytest.raises(ValueError,match='Min lớn hơn'):
+                asyncio.run(ui.manual_preview(db,'owner','SELL',1,Decimal('26500'),adjust_sell_max=True))
+            assert db.query(ui.ManualPriceDraft).count()==0
+        else:
+            result=asyncio.run(ui.manual_preview(db,'owner','SELL',1,Decimal('26500'),adjust_sell_max=True))
+            draft=db.query(ui.ManualPriceDraft).one()
+            terms=json.loads(db.get(ui.ManualAdTerms,draft.id).terms_json)
+            assert terms['cryptoAmount']=='3000' and terms['maxOrderLimit']==expected
+            assert expected in result['content'] and minimum in result['content']
+
+
 @pytest.mark.parametrize('case',['normal','legacy_draft','over_wallet','max_over_capacity'])
 def test_sell_all_sends_only_new_quantity_and_blocks_stale_or_excess_terms(client,monkeypatch,case):
     import json

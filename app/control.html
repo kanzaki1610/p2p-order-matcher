@@ -91,7 +91,7 @@ async function readLive(){const version=++generation;const ex=EX,side=SIDE,n=SLO
 
 function quickSellPrice(r,slot){
  if(busy)return;
- showDialog(`Sửa giá bán · Slot ${slot.slot}`,`Quảng cáo ${r.ad_id}. Nhập giá bán mới; bot sẽ đọc lại số USDT và hạn mức, sau đó cho bạn xem trước trước khi xác nhận gửi OKX. Auto slot sẽ tắt khi gửi.`);
+ showDialog(`Sửa giá bán · Slot ${slot.slot}`,`Quảng cáo ${r.ad_id}. Max sẽ tính lại bằng số USDT còn bán × giá mới − 1đ; Min giữ nguyên. Xem lại trước khi xác nhận gửi OKX. Auto slot sẽ tắt khi gửi.`);
  const f=el('form','fields'), box=el('div','field'), label=el('label','','Giá bán mới · VND/USDT'), input=document.createElement('input');
  input.type='number';input.min='1';input.step='1';input.required=true;input.value=String(r.price||'');label.htmlFor='quickSellPriceInput';input.id='quickSellPriceInput';box.append(label,input);f.append(box);
  const submit=el('button','primary','Xem trước giá bán');submit.type='submit';f.append(submit);f.onsubmit=e=>{e.preventDefault();perform({action:'quick_sell_price',exchange:'OKX',side:'SELL',slot:slot.slot,fields:{ad_id:r.ad_id,price:input.value}})};$('dialogExtra').append(f)
