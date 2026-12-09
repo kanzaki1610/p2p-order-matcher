@@ -95,7 +95,7 @@ def modal(action,side):
 def command(action,**options):
     return {'name':'gia','options':[{'name':action,'options':[{'name':k,'value':v} for k,v in options.items()]}]}
 
-async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=None):
+async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=None,adjust_sell_max=False):
     terms=terms or {}
     if set(terms)-{'cryptoAmount','minOrderLimit','maxOrderLimit'}: raise ValueError('Thông số quảng cáo không hợp lệ.')
     terms={key:str(input_number(str(value),money=key!='cryptoAmount')) for key,value in terms.items()}
@@ -157,6 +157,16 @@ async def manual_preview(db,owner,side,slot_number,price,terms=None,remaining=No
     lower=terms.get('minOrderLimit') or snapshot['minOrderLimit']
     upper=terms.get('maxOrderLimit') or snapshot['maxOrderLimit']
     quantity=terms.get('cryptoAmount') or snapshot['cryptoAmount']
+    if adjust_sell_max:
+        if side!='SELL' or remaining is not None or 'maxOrderLimit' in terms:
+            raise ValueError('Không thể tự tính Max cho yêu cầu này.')
+        capacity=Decimal(terms['cryptoAmount'])*price
+        # OKX requires headroom below the value of the available quantity.
+        adjusted=(capacity-1).to_integral_value(rounding=ROUND_DOWN)
+        if not capacity.is_finite() or adjusted<=0 or (lower is not None and Decimal(lower)>adjusted):
+            raise ValueError('Min lớn hơn giá trị USDT còn bán theo giá mới; hãy giảm Min hoặc bổ sung USDT.')
+        terms['maxOrderLimit']=str(adjusted)
+        upper=terms['maxOrderLimit']
     if remaining is not None and any(Decimal(v)>remaining*price for v in (lower,upper) if v is not None): raise ValueError('Min/Max vượt giá trị USDT còn muốn bán; điều chỉnh hạn mức trước khi xem trước.')
     if lower is not None and upper is not None and Decimal(lower)>Decimal(upper): raise ValueError('Hạn mức tối thiểu không được lớn hơn tối đa.')
     if 'cryptoAmount' in terms and lower is not None and Decimal(lower)>Decimal(quantity)*price: raise ValueError('Số lượng USDT × giá nhỏ hơn hạn mức tối thiểu mỗi giao dịch.')

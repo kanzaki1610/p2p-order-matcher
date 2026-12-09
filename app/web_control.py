@@ -295,7 +295,7 @@ async def dispatch(db, data):
         slot=db.scalar(select(OKXSlot).where(OKXSlot.side==side,OKXSlot.slot_number==n))
         if slot is None or not slot.adv_id or slot.adv_id!=values['ad_id']:
             raise ValueError('Quảng cáo của slot vừa thay đổi; đọc lại danh sách.')
-        result=await okx_ui.manual_preview(db,OWNER,side,n,okx_ui.input_number(values['price'],money=True))
+        result=await okx_ui.manual_preview(db,OWNER,side,n,okx_ui.input_number(values['price'],money=True),adjust_sell_max=True)
         db.add(OKXAuditLog(action='WEB_CONTROL_QUICK_SELL_PRICE',actor=OWNER,detail=f'OKX SELL slot {n}; ad={slot.adv_id}'))
         db.commit()
         return translate(result,exchange,side,n)
