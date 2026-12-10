@@ -117,6 +117,32 @@ def test_timeout_is_durable_fences_new_tokens_and_check_never_reposts(client,exc
     assert exchange_io.await_count==1
 
 
+@pytest.mark.parametrize('case',['old_stable','recent','changed','visible','price_changed'])
+def test_acknowledge_old_unknown_show_only_after_stable_hidden_reads(client,exchange_io,monkeypatch,case):
+    from datetime import datetime, timedelta, timezone
+    from app.models import OKXAuditLog
+    before=ox(True)
+    monkeypatch.setattr(vis,'read_owned',AsyncMock(return_value=before))
+    exchange_io.side_effect=TimeoutError()
+    assert send(client,token(client,'OKX',before)).status_code==200
+    with client.factory() as db:
+        intent=db.scalar(select(OKXAuditLog).where(OKXAuditLog.action=='AD_VISIBILITY_INTENT'))
+        intent.created_at=datetime.now(timezone.utc)-timedelta(seconds=10 if case=='recent' else 400)
+        db.commit()
+    first=before
+    second=({'changed':dict(before,availableAmount='99'),'visible':ox(False),
+             'price_changed':dict(before,unitPrice='25000')}.get(case,before))
+    monkeypatch.setattr(vis,'read_owned',AsyncMock(side_effect=[first,second]))
+    monkeypatch.setattr(vis.asyncio,'sleep',AsyncMock())
+    r=client.post('/dashboard/api/control/visibility-acknowledge/OKX/BUY/123')
+    with client.factory() as db:
+        assert db.get(vis.AdVisibilityGuard,'OKX:123').state==('IDLE' if case=='old_stable' else 'UNKNOWN')
+        assert not db.scalar(select(OKXSlot)).auto_enabled
+    assert r.status_code==(200 if case=='old_stable' else 400)
+    if case=='old_stable':assert 'Không thể kết luận' in r.json()['message']
+    assert exchange_io.await_count==1
+
+
 def test_replay_after_success_does_not_resend_even_if_status_was_changed_back(client,exchange_io,monkeypatch):
     before=ox(True);t=token(client,'OKX',before)
     monkeypatch.setattr(vis,'read_owned',AsyncMock(side_effect=[before,before,ox(False),before]))

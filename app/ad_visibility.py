@@ -228,6 +228,44 @@ async def check_visibility(db,exchange,code,side):
     return finish_check(db,guard,exchange,row)
 
 
+async def acknowledge_hidden_visibility(db,code,side):
+    """Acknowledge an old, unresolved OKX show attempt without sending to OKX."""
+    if not primary_controls.enabled() or side not in {'BUY','SELL'} or not re.fullmatch(r'[0-9]{1,30}',code):
+        raise ValueError('Quảng cáo hoặc tài khoản không hợp lệ.')
+    initial=db.get(AdVisibilityGuard,'OKX:'+code,populate_existing=True)
+    if not initial or initial.state!='UNKNOWN' or not initial.wanted or initial.side!=side:
+        raise ValueError('Không có yêu cầu hiện quảng cáo phù hợp để kiểm tra.')
+    revision=initial.revision
+    intent=db.scalar(select(OKXAuditLog).where(OKXAuditLog.action=='AD_VISIBILITY_INTENT',
+        OKXAuditLog.detail.in_(['OKX '+code+' visible=True','OKX '+code+' visible=False'])).order_by(OKXAuditLog.id.desc()))
+    if intent and intent.detail!='OKX '+code+' visible=True':
+        raise ValueError('Hồ sơ thao tác gần nhất không khớp; tiếp tục giữ khóa.')
+    now=datetime.now(timezone.utc)
+    created=intent.created_at if intent else None
+    if created and not created.tzinfo:created=created.replace(tzinfo=timezone.utc)
+    if not created or (now-created).total_seconds()<300:
+        raise ValueError('Chưa đủ bằng chứng yêu cầu cũ đã qua 5 phút; tiếp tục giữ khóa.')
+    async with api_for('OKX') as api:
+        first=await read_owned(api,'OKX',code,side)
+        await asyncio.sleep(2)
+        second=await read_owned(api,'OKX',code,side)
+    if fingerprint('OKX',first)!=fingerprint('OKX',second):
+        raise ValueError('Quảng cáo thay đổi trong lúc kiểm tra; tiếp tục giữ khóa.')
+    if second.get('status')!='new' or second.get('isHidden') is not True:
+        raise ValueError('OKX không xác nhận quảng cáo vẫn đang ẩn; tiếp tục giữ khóa.')
+    if quantity(second.get('unitPrice'))!=Decimal(json.loads(initial.before)['price']):
+        raise ValueError('Giá quảng cáo đã thay đổi; tiếp tục giữ khóa.')
+    guard=lock_guard(db,'OKX',code)
+    if guard.revision!=revision or guard.state!='UNKNOWN' or not guard.wanted or guard.side!=side:
+        raise ValueError('Yêu cầu đã thay đổi trong lúc kiểm tra; tiếp tục giữ khóa.')
+    pause_bound(db,'OKX',code)
+    guard.state='IDLE'
+    db.add(OKXAuditLog(action='AD_VISIBILITY_UNKNOWN_ACKNOWLEDGED',actor='web:primary',
+        detail=json.dumps({'ad':code,'revision':revision,'state':'hidden','intent_at':created.isoformat()})))
+    db.commit()
+    return 'Đã ghi nhận quảng cáo đang ẩn và gỡ khóa cũ. Không thể kết luận yêu cầu cũ bị từ chối; Auto vẫn tắt. Hãy kiểm tra lại trạng thái OKX trước khi sửa số USDT hoặc hiện quảng cáo.'
+
+
 async def owned_list(api,exchange,side,page=1):
     if exchange=='MEXC':
         from .mexc_ads import ADS_PATH

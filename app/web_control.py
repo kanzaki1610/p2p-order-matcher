@@ -150,6 +150,14 @@ async def visibility_check(exchange:Literal['OKX','MEXC'],side:Literal['BUY','SE
         db.rollback();raise HTTPException(400,safe_error(error)) from None
 
 
+@router.post('/visibility-acknowledge/OKX/{side}/{code}')
+@isolated_io
+async def visibility_acknowledge(side:Literal['BUY','SELL'],code:str,db=Depends(get_db)):
+    try:return {'message':await ad_visibility.acknowledge_hidden_visibility(db,code,side)}
+    except Exception as error:
+        db.rollback();raise HTTPException(400,safe_error(error)) from None
+
+
 class Action(BaseModel):
     model_config=ConfigDict(extra='forbid')
     action: Literal['ad','rank','follow','market_follow','cost','cost_switch','limits','manual','quick','quick_sell_price','manual_confirm','manual_cancel',
