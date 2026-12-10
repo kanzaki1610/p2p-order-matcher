@@ -2,11 +2,11 @@
 import httpx
 import re
 from urllib.parse import urlencode
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from sqlalchemy.exc import IntegrityError
 
 from .config import settings
-from .models import OKXPricePreferences, OKXAuditLog, OKXSlot, OKXPricingSwitch
+from .models import OKXPricePreferences, OKXAuditLog, OKXSlot, OKXPricingSwitch, OKXSlotRank
 from .okx_ads import read_ad, number
 from .okx_cost import read_last_buy_cost, read_pricing_cost, cost_summary, cost_revision, save_cost
 from .okx_rank import read_rank_plan
@@ -139,10 +139,25 @@ def preferences_dict(db):
     return {"buy_rank": row.buy_rank, "sell_rank": row.sell_rank}
 
 
-def selected_rank(db, side):
+def selected_rank(db, side, slot_number=None):
     if side not in {"BUY", "SELL"}:
         raise ValueError("Chọn BUY hoặc SELL.")
+    if slot_number is not None:
+        if slot_number not in (1, 2): raise ValueError('Chọn slot 1 hoặc 2.')
+        row=db.get(OKXSlotRank, f'{side}:{slot_number}', populate_existing=True)
+        if row is not None: return validate_rank(row.rank)
     return validate_rank(getattr(get_preferences(db), side.lower() + "_rank"))
+
+
+def save_slot_rank(db, side, slot_number, rank, actor='dashboard'):
+    if side not in {'BUY','SELL'} or slot_number not in (1,2): raise ValueError('Chọn chiều và slot hợp lệ.')
+    validate_rank(rank)
+    from .nickname_target import clear
+    clear(db,'OKX',side,slot_number)
+    db.merge(OKXSlotRank(key=f'{side}:{slot_number}',rank=rank))
+    db.add(OKXAuditLog(action='OKX_SLOT_RANK_UPDATED',actor=actor,detail=f'{side} slot {slot_number}: {rank}'))
+    db.commit()
+    return rank
 
 
 def save_ranks(db, changes, actor="dashboard"):
@@ -152,7 +167,10 @@ def save_ranks(db, changes, actor="dashboard"):
         raise ValueError("Chỉ cập nhật vị trí mua hoặc bán.")
     for rank in changes.values(): validate_rank(rank)
     from .nickname_target import clear
-    for field in changes: clear(db,'OKX',field.split('_')[0].upper())
+    for field in changes:
+        side=field.split('_')[0].upper()
+        clear(db,'OKX',side)
+        db.execute(delete(OKXSlotRank).where(OKXSlotRank.key.in_([f'{side}:1', f'{side}:2'])))
     get_preferences(db)
     # Update only selected fields so simultaneous BUY/SELL edits do not overwrite each other.
     db.execute(update(OKXPricePreferences).where(OKXPricePreferences.id == 1).values(**changes))
@@ -208,7 +226,7 @@ async def execute_price_command(data, db, user_id):
     if action == "trangthai":
         from .nickname_target import summary
         for slot in db.scalars(select(OKXSlot).order_by(OKXSlot.side,OKXSlot.slot_number)):
-            mode = summary(db,"OKX",slot.side,slot.slot_number) or f"vị trí {selected_rank(db,slot.side)}"
+            mode = summary(db,"OKX",slot.side,slot.slot_number) or f"vị trí {selected_rank(db,slot.side,slot.slot_number)}"
             reply += f"\n{slot.side} slot {slot.slot_number}: Auto {'bật' if slot.auto_enabled else 'tắt'} · ID {slot.adv_id or 'chưa chọn'} · giá {slot.current_price}đ · {mode}"
         return reply
     if action == "vitri": reply = "Đã lưu vị trí. Bot sẽ áp dụng ở lần quét kế tiếp khi bám giá được bật.\n"+reply

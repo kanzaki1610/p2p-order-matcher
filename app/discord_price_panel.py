@@ -84,7 +84,7 @@ def modal(action,side):
     labels={'cost':('Nhập giá vốn','Giá mua VND/USDT (ví dụ 26050)'), 'price':('Đặt giá thủ công','Giá VND/USDT (số nguyên, không dấu phân cách)'), 'rank':('Chọn vị trí','Vị trí từ 1 đến 50'), 'ad':('Chọn quảng cáo','ID quảng cáo OKX')}
     title,label=labels[action]
     fields=[]
-    if action in {'price','ad'}:
+    if action in {'price','ad','rank'}:
         fields.append({'type':1,'components':[{'type':4,'custom_id':'slot','label':'Slot 1 hoặc 2','style':1,'required':True,'value':'1','max_length':1}]})
     fields.append({'type':1,'components':[{'type':4,'custom_id':'value','label':label,'style':1,'required':True,'max_length':30}]})
     if action=='price':
@@ -327,6 +327,12 @@ async def execute_panel(payload,db,owner):
             terms={target:values[source] for source,target in [('quantity','cryptoAmount'),('minimum','minOrderLimit'),('maximum','maxOrderLimit')] if values.get(source,'').strip()}
             return await manual_preview(db,owner,side,int(values['slot']),input_number(value,money=True),terms)
         if not re.fullmatch(r'[0-9]{1,30}',value): raise ValueError('Nhập số nguyên không dấu phân cách.')
+        if action=='rank':
+            from .okx_price_controls import save_slot_rank
+            if values.get('slot') not in {'1','2'}: raise ValueError('Chọn slot 1 hoặc 2.')
+            n=int(values['slot'])
+            save_slot_rank(db,side,n,int(value),actor='discord:'+owner)
+            return {'content':f'Đã lưu vị trí OKX {side} slot {n}: {value}. Giữ nguyên Auto.','components':[]}
         data=command('vitri',chieu=side,vitri=int(value)) if action=='rank' else command('quangcao',chieu=side,slot=int(values.get('slot','0')),id=value)
     elif action=='confirm': return {'content':await manual_confirm(db,owner,code[2]),'components':[]}
     elif action=='cancel':

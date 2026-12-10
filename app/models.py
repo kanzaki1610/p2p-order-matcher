@@ -145,6 +145,12 @@ class OKXPricePreferences(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class OKXSlotRank(Base):
+    __tablename__ = 'okx_slot_ranks'
+    key: Mapped[str] = mapped_column(String(10), primary_key=True)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class OKXPricingSwitch(Base):
     __tablename__ = "okx_pricing_switch"
     id: Mapped[int] = mapped_column(primary_key=True, default=1)

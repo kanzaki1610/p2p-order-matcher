@@ -103,6 +103,15 @@ def test_rank_uses_shared_preferences_and_clears_nickname(client):
     assert state['mode']=='rank' and state['rank']==9 and state['auto']
 
 
+def test_okx_web_rank_is_saved_per_slot(client):
+    assert send(client,'rank',side='BUY',slot=1,fields={'rank':'5'}).status_code==200
+    assert send(client,'rank',side='BUY',slot=2,fields={'rank':'17'}).status_code==200
+    state=client.get('/dashboard/api/control/state').json()
+    slots=state['exchanges']['OKX']['slots']
+    ranks={(s['side'],s['slot']):s['rank'] for s in slots}
+    assert ranks['BUY',1]==5 and ranks['BUY',2]==17
+
+
 def test_same_canonical_mexc_enable_button_validates_and_enables_only_after_ack(client,monkeypatch):
     monkeypatch.setattr(web.mexc_ui,'read_ad',AsyncMock(return_value=ad()))
     monkeypatch.setattr(web.mexc_ui,'valid_webhook',lambda _:True)

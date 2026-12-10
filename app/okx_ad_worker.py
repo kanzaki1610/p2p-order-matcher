@@ -267,7 +267,7 @@ async def process_ad_pricing(db, client):
                 if cost_error:
                     await notice(db, attempt, slot, "COST_UNVERIFIED", "Chưa xác minh giá vốn nhập thủ công: " + cost_error)
                     continue
-            rank = selected_rank(db, slot.side)
+            rank = selected_rank(db, slot.side, slot.slot_number)
             follow = nickname_target(db, 'OKX', slot.side, slot.slot_number)
             kwargs = plan_options(follow)
             if cost and cost.get('mode')=='DISABLED':kwargs['enforce_cost']=False
@@ -351,7 +351,7 @@ async def process_ad_pricing(db, client):
                 attempt.state = 'IDLE'
                 db.commit()
                 continue
-            if selected_rank(db, slot.side) != rank or nickname_target(db,'OKX',slot.side,slot.slot_number) != follow:
+            if selected_rank(db, slot.side, slot.slot_number) != rank or nickname_target(db,'OKX',slot.side,slot.slot_number) != follow:
                 attempt.state = "IDLE"
                 db.commit()
                 continue
@@ -393,7 +393,7 @@ async def process_ad_pricing(db, client):
                         or config_revision != ((fresh_config.ad_id, fresh_config.minimum, fresh_config.maximum) if fresh_config else None)
                         or (slot.side == 'SELL' and cost_revision(db) != cost.get('settings_revision')) or not slot.auto_enabled
                         or slot.adv_id != attempt.old_ad_id or not pricing_active(db)
-                        or selected_rank(db, slot.side) != rank
+                        or selected_rank(db, slot.side, slot.slot_number) != rank
                         or nickname_target(db,'OKX',slot.side,slot.slot_number) != follow):
                     attempt.state = 'IDLE'
                     db.commit()
