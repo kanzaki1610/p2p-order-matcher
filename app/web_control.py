@@ -215,7 +215,8 @@ def snapshot(db):
                 attempt=db.get(OKXAdPriceAttempt,slot.id) if slot and exchange=='OKX' else slot
                 follow=target(db,exchange,side,n)
                 limits=db.get(OKXAutoLimits,slot.id) if slot and exchange=='OKX' else db.get(MexcAutoLimits,f'{side}:{n}') if slot else None
-                rank=(getattr(prefs,side.lower()+'_rank') if prefs else 10) if exchange=='OKX' else slot.rank if slot else 10
+                from .okx_price_controls import selected_rank
+                rank=selected_rank(db,side,n) if exchange=='OKX' else slot.rank if slot else 10
                 reason=attempt.reason if attempt else None
                 if exchange=='OKX' and attempt:
                     diagnostic_ad=attempt.result_ad_id or attempt.old_ad_id
@@ -326,11 +327,11 @@ async def dispatch(db, data):
         return translate(result,exchange,side,n)
     if action in {'ad','rank','follow','cost','limits','manual'}:
         if action=='rank' and exchange=='OKX':
-            from .okx_price_controls import save_ranks
+            from .okx_price_controls import save_slot_rank
             raw=values.get('rank','')
             if not re.fullmatch(r'[0-9]{1,2}',raw):raise ValueError('Vị trí phải từ 1 đến 50.')
-            save_ranks(db,{side.lower()+'_rank':int(raw)},actor=OWNER)
-            return {'message':'Đã lưu vị trí OKX '+side+': '+raw+'. Áp dụng cả hai slot cùng chiều; giữ nguyên công tắc Auto.','choices':[]}
+            save_slot_rank(db,side,n,int(raw),actor=OWNER)
+            return {'message':f'Đã lưu vị trí OKX {side} slot {n}: {raw}. Giữ nguyên công tắc Auto.','choices':[]}
         values['slot']=str(n)
         name={'manual':'price'}.get(action,action)
         if action=='ad':
@@ -390,7 +391,8 @@ async def live(exchange:Literal['OKX','MEXC'],side:Literal['BUY','SELL'],n:int,d
                 cost=db.get(OKXManualCost,1)
                 basis=cost.unit_price if cost and cost.enabled else None
                 prefs=db.get(OKXPricePreferences,1)
-                rank=getattr(prefs,side.lower()+'_rank') if prefs else 10
+                from .okx_price_controls import selected_rank
+                rank=selected_rank(db,side,n)
                 from .okx_market_follow import is_market, read_plan as market_preview
                 async def plan():
                     if is_market(follow):return await market_preview(db,client,slot,follow,preview=True)

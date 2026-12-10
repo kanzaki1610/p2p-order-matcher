@@ -65,6 +65,20 @@ def test_preferences_persist_partial_updates_and_api_validation(db,monkeypatch):
     with pytest.raises(HTTPException): update_rank_preferences(RankPreferencesUpdate(buy_rank=1),db,None)
 
 
+def test_slot_ranks_are_independent_and_inherit_existing_side_setting(db,monkeypatch):
+    monkeypatch.setattr(settings,'database_schema','public')
+    controls.save_ranks(db,{'buy_rank':9,'sell_rank':14})
+    assert controls.selected_rank(db,'BUY',1)==9
+    assert controls.selected_rank(db,'BUY',2)==9
+    controls.save_slot_rank(db,'BUY',1,5)
+    controls.save_slot_rank(db,'BUY',2,17)
+    controls.save_slot_rank(db,'SELL',1,8)
+    assert [controls.selected_rank(db,s,n) for s,n in [('BUY',1),('BUY',2),('SELL',1),('SELL',2)]] == [5,17,8,14]
+    controls.save_ranks(db,{'buy_rank':11})
+    assert controls.selected_rank(db,'BUY',1)==controls.selected_rank(db,'BUY',2)==11
+    assert controls.selected_rank(db,'SELL',1)==8
+
+
 def price_data(action='vitri',side='BUY',rank=6):
     options=[{'name':'chieu','value':side}]
     if action=='vitri':options.append({'name':'vitri','value':rank})
