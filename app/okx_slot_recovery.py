@@ -103,7 +103,7 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
         return 'Chưa khôi phục: loại yêu cầu cũ chưa được hỗ trợ xác minh. Auto đã tắt.'
     manual=None
     if attempt.action=='MANUAL_PRICE':
-        if not attempt.result_ad_id and attempt.reason not in {'OKX HTTP 400; mã API: 55723.', 'OKX HTTP 504; phản hồi không phải JSON.'}:
+        if not attempt.result_ad_id and attempt.reason not in {'OKX HTTP 400; mã API: 55723.', 'OKX HTTP 504; phản hồi không phải JSON.'} and not rate_limited(attempt.reason):
             return 'Chưa khôi phục: yêu cầu đặt giá thủ công chưa có bằng chứng bị từ chối rõ ràng (400/55723); giữ khóa, không gửi lại. Auto đã tắt.'
         try:manual=manual_intent(db,attempt)
         except ValueError as error:return 'Chưa khôi phục: '+str(error)+' Auto đã tắt.'
@@ -119,7 +119,7 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
     unavailable=False
     discovered=False
     replacement_before=replacement.snapshot(db,slot.id)
-    rejected_rate=rate_limited(attempt.reason) and attempt.action=='UPDATE_PRICE' and not attempt.result_ad_id
+    rejected_rate=rate_limited(attempt.reason) and attempt.action in {'UPDATE_PRICE','MANUAL_PRICE'} and not attempt.result_ad_id
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             if manual is not None and (attempt.result_ad_id or attempt.reason=='OKX HTTP 504; phản hồi không phải JSON.'):
@@ -261,7 +261,7 @@ async def recover_slot(db, owner, side, slot_number, *, automatic=False):
         conclusion='Đã xác minh hai lần: OKX trả mã 50011, quảng cáo cũ vẫn giữ giá trước yêu cầu. Đã gỡ khóa; chờ ít nhất 120 giây trước lần đổi giá mới.'
     if discovered:
         conclusion='Đã tìm và xác minh duy nhất quảng cáo thay thế sau lỗi 504. Đã cập nhật ID slot và giữ chuỗi ngân sách cũ; không gửi lại yêu cầu đổi giá.'
-    if manual is not None:
+    if manual is not None and not rejected_rate:
         conclusion='Đã xác minh lỗi 400/55723 của lần đặt giá thủ công: quảng cáo cũ vẫn giữ nguyên giá, số USDT và Min/Max. Đã lưu hồ sơ và gỡ khóa.'
     if unavailable:
         return ('Đã lưu hồ sơ lỗi 400/55723 và gỡ khóa yêu cầu cũ. OKX trả 55651 cho ID cũ và danh sách quảng cáo hoạt động không còn ID này.'

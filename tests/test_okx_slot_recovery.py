@@ -427,6 +427,23 @@ def manual_case(db):
     return draft
 
 
+@pytest.mark.parametrize('changed',[False,True])
+def test_manual_50011_requires_stable_complete_snapshot_before_unlock(db,monkeypatch,changed):
+    manual_case(db)
+    attempt=db.query(recovery.OKXAdPriceAttempt).one()
+    attempt.reason='OKX HTTP 400; mã API: 50011.';db.commit()
+    row={**ad(),'cryptoAmount':'10000'}
+    second=dict(row,cryptoAmount='9999') if changed else row
+    reader=AsyncMock(side_effect=[row,second]);monkeypatch.setattr(recovery,'read_ad',reader)
+    monkeypatch.setattr(recovery.asyncio,'sleep',AsyncMock())
+    post=AsyncMock();monkeypatch.setattr(recovery.httpx.AsyncClient,'post',post)
+    result=asyncio.run(recovery.recover_slot(db,'owner','SELL',2))
+    assert attempt.state==('UNKNOWN' if changed else 'IDLE')
+    assert not db.query(OKXSlot).one().auto_enabled
+    assert ('50011' in result) if not changed else ('Chưa khôi phục' in result)
+    post.assert_not_awaited()
+
+
 @pytest.mark.parametrize('side',['BUY','SELL'])
 def test_manual_55723_rejection_recovers_full_snapshot_preserves_manual_hide(db,monkeypatch,side):
     import json
